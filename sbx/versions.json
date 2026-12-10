@@ -1,0 +1,13 @@
+{
+	"version": "0.56.0",
+	"arches": {
+		"amd64": {
+			"size": 121581438,
+			"sha256": "4fae2e0517af832b9a202ca1d26fa59292ee58be312559cc9b2225e29b455ed8"
+		},
+		"arm64": {
+			"size": 132901105,
+			"sha256": "a4d4bd73f543b4e1a31804f3c48569c51311aebeec94eb72096d98fc68ff6985"
+		}
+	}
+}
