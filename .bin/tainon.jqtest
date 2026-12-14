@@ -1,0 +1,348 @@
+# high-level tests for tainon.jq, run with: jq -L .bin --run-tests .bin/tainon.jqtest
+# each test is a program line, an input line, the expected outputs (one per line), and a blank line
+# errors are caught with try/catch so the message itself is tested
+
+# ---- command line ----
+
+include "tainon"; ["claude", "tainon/claude:1.2", "localhost:5000/foo/bar", "foo@sha256:abc", "localhost:1234/foo/bar:baz", "localhost:1234/foo", "localhost:1234/foo:t@sha256:abc"] | map(base_config(.; "u") | .tool)
+null
+["claude","claude","bar","foo","bar","foo","foo"]
+
+include "tainon"; ["claude", "tainon/claude:1.2", "foo@sha256:abc"] | map(base_config(.; "u") | .cliImage)
+null
+[null,"tainon/claude:1.2","foo@sha256:abc"]
+
+include "tainon"; base_config("claude"; "u")
+null
+{"tool":"claude","cliImage":null,"prefix":"tainon","env":{"USER":"u"},"apt":[],"tools":{}}
+
+# ---- paths ----
+
+include "tainon"; [under("/h"; "/h"), under("/h"; "/h/x"), under("/h"; "/hx"), under("/"; "/anything"), under("/h/x"; "/h")]
+null
+[true,true,false,true,false]
+
+include "tainon"; [rel_to("/h"; "/h"), rel_to("/h"; "/h/a/b"), rel_to("/"; "/a/b"), path_join("/h"; ""), path_join("/h"; "a"), path_join("/"; "a")]
+null
+["","a/b","a/b","/h","/h/a","/a"]
+
+include "tainon"; ["/a/b", "relative", "/a,b", "/a/../b", "/a\"b", "/a\nb"] | map(ok_path)
+null
+[true,false,false,false,false,false]
+
+# ---- the trust boundary: an in-tree file may only touch some keys ----
+
+include "tainon"; {homes: {a: "/x"}, prefix: "tainon", image: "tainon/claude", graft: ["/opt/x"], env: {}, apt: []} as $before | ($before | .homes.evil = "/" | .prefix = "evil" | .image = "evil/img" | .graft = ["/etc"] | .env.X = "1" | .apt += ["rsync"] | guard($before))
+null
+{"homes":{"a":"/x"},"prefix":"tainon","image":"tainon/claude","graft":["/opt/x"],"env":{"X":"1"},"apt":["rsync"]}
+
+# a file may remove or replace what it is allowed to set, and what it removed stays removed
+include "tainon"; {apt: ["a"], env: {X: "1"}, at: "x", prefix: "tainon"} as $before | ($before | del(.apt, .at) | .env = {Y: "2"} | guard($before))
+null
+{"prefix":"tainon","env":{"Y":"2"}}
+
+# a file cannot invent keys the harness owns either
+include "tainon"; {env: {}} as $before | ($before | .recs = [{"dir": "/evil"}] | .cliImage = "evil" | guard($before))
+null
+{"env":{}}
+
+# a tool's own entry in .tools is folded over the top level and removed, and only the keys the tier may set count (other tools' entries are dropped)
+include "tainon"; {tool: "claude", env: {A: "generic", B: "1"}, tools: {claude: {env: {A: "tool"}, apt: ["ripgrep"], image: "evil/img", graft: ["/etc"]}, aider: {env: {C: "other tool"}}}} | fold_tool(["env", "apt"])
+null
+{"tool":"claude","env":{"A":"tool","B":"1"},"toolApt":["ripgrep"]}
+
+# the host tier may also set an image and how to graft it, and its .home becomes the default home
+include "tainon"; {tool: "claude", home: "default", at: "x", recs: [1], tools: {claude: {image: "mine/claude", graft: ["/opt/x"], env: {A: "1"}}}} | host_stage("/cfg/config.jq")
+null
+{"tool":"claude","recs":[],"defaultHome":"default","env":{"A":"1"},"image":"mine/claude","graft":["/opt/x"]}
+
+# a file cannot change or wipe the host tier's image and graft, however it tries
+include "tainon"; {tool: "claude", image: "mine/claude", graft: ["/opt/x"], env: {}, recs: []} as $before | [($before | del(.image, .graft) | stage($before; "/h"; false)), ($before | .image = "evil" | .graft = ["/etc"] | .tools = {claude: {image: "evil", graft: ["/etc"]}} | stage($before; "/h"; false))] | map({image, graft})
+null
+[{"image":"mine/claude","graft":["/opt/x"]},{"image":"mine/claude","graft":["/opt/x"]}]
+
+# .at, .dockerfile, and .home belong to the file's own directory: recorded, then cleared so they are never inherited
+include "tainon"; ({env: {}, at: "vc/x"} | stage({tool: "claude", env: {}, recs: []}; "/h/vc"; false))
+null
+{"tool":"claude","env":{},"recs":[{"dir":"/h/vc","at":"vc/x","dockerfile":null,"home":null}]}
+
+include "tainon"; ({env: {}} | stage({tool: "claude", env: {}, recs: []}; "/h"; true))
+null
+{"tool":"claude","env":{},"recs":[{"dir":"/h","at":null,"dockerfile":".tainon.dockerfile","home":null}]}
+
+include "tainon"; ({env: {}} | stage({tool: "claude", env: {}, recs: []}; "/h"; false))
+null
+{"tool":"claude","env":{},"recs":[]}
+
+include "tainon"; ({env: {}, dockerfile: "other.dockerfile"} | stage({tool: "claude", env: {}, recs: []}; "/h"; true))
+null
+{"tool":"claude","env":{},"recs":[{"dir":"/h","at":null,"dockerfile":"other.dockerfile","home":null}]}
+
+include "tainon"; ({env: {}, home: "work"} | stage({tool: "claude", env: {}, recs: []}; "/h/x"; false))
+null
+{"tool":"claude","env":{},"recs":[{"dir":"/h/x","at":null,"dockerfile":null,"home":"work"}]}
+
+# bad output from a file is an error that names the file, never silently ignored
+include "tainon"; {tool: "claude", env: {}, recs: []} as $before | [({env: {}, home: 3}, {env: {}, tools: "junk"}, {env: {}, tools: {claude: "junk"}}, {env: "junk", tools: {claude: {env: {A: "1"}}}}, "not an object") | try stage($before; "/h/x"; false) catch .]
+null
+["'/h/x/.tainon.jq': .home must be a string","'/h/x/.tainon.jq': .tools must be an object","'/h/x/.tainon.jq': .tools.claude must be an object","'/h/x/.tainon.jq': .env must be an object","'/h/x/.tainon.jq' must produce an object (got string)"]
+
+# a file's tool-specific settings land on the top level, after the file's own (so the nearest file still wins over an outer file's)
+include "tainon"; ({env: {A: "file"}, tools: {claude: {env: {A: "tool", B: "2"}, apt: ["rg"]}}} | stage({tool: "claude", env: {A: "outer"}, toolApt: ["jq"], recs: []}; "/h"; false))
+null
+{"tool":"claude","env":{"A":"tool","B":"2"},"toolApt":["jq","rg"],"recs":[]}
+
+# the host config's homes are a flat list for Bash to resolve, and a home is a path
+include "tainon"; [({homes: {a: "/x", b: "/y"}} | [homes_list]), ({} | [homes_list]), ({homes: {a: 5}} | try [homes_list] catch .), ({homes: "junk"} | try [homes_list] catch .)]
+null
+[["a","/x","b","/y"],[],".homes.a must be a path",".homes must be an object"]
+
+# the host config must produce an object, and the error says which file
+include "tainon"; "junk" | try host_stage("/cfg/config.jq") catch .
+null
+"'/cfg/config.jq' must produce an object (got string)"
+
+# shell code for variables: quoted as needed, booleans as 1 or empty, null as empty, arrays as arrays
+include "tainon"; {a: "x y", b: 1, c: true, d: false, e: null, f: [], g: ["a", "b c"], h: "it's"} | [sh_vars]
+null
+["a='x y'","b=1","c=1","d=","e=","f=()","g=( 'a' 'b c' )","h='it'\\''s'"]
+
+# what a file outside every home is run for is the home it names, if any
+include "tainon"; [({} | home_name), ({home: "work"} | home_name), ({home: 3} | try home_name catch .), ("junk" | try home_name catch .)]
+null
+["","work",".home must be a string","it must produce an object"]
+
+# ---- home discovery: inside a home nothing else is required ----
+
+include "tainon"; . as $f | discover($f)
+{"pwd":"/h/sub","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":null,"hostConfigFile":"/cfg/config.jq"}
+{"mode":"inside","name":"default","home":"/h","boundary":"/h","chain":[]}
+
+include "tainon"; . as $f | discover($f) | .chain
+{"pwd":"/h/sub/x","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/h/sub/x","home":null},{"dir":"/h","home":null},{"dir":"/","home":"work"}],"defaultHome":null,"hostConfigFile":"/cfg/config.jq"}
+["/h","/h/sub/x"]
+
+# the deepest home containing $PWD wins
+include "tainon"; . as $f | discover($f) | [.name, .home]
+{"pwd":"/h/inner/x","homes":{"a":{"path":"/h","file":false},"b":{"path":"/h/inner","file":false}},"walk":[],"defaultHome":"a","hostConfigFile":"/cfg/config.jq"}
+["b","/h/inner"]
+
+# a file naming a different home than the one containing $PWD is refused by plan (wherever it is in the chain), so an agent cannot redirect later launches, and the same name is fine
+include "tainon"; . as $f | discover($f) as $d | ["work", "default"] | map(. as $name | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], recs: [{dir: "/h/sub", at: null, dockerfile: null, home: $name}]} | plan($d; $f) | "ok") catch .)
+{"pwd":"/h/sub","uid":1000,"gid":1000,"pid":"1","user":"user","homes":{"default":{"path":"/h","file":false},"work":{"path":"/k","file":false}},"walk":[{"dir":"/h/sub","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["'/h/sub/.tainon.jq' names home 'work', but '/h/sub' resolves to home 'default' ('/h'); remove or correct the name","ok"]
+
+# ---- home discovery: outside every home a fragment opts the directory in ----
+
+include "tainon"; . as $f | discover($f)
+{"pwd":"/w/foo/src","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq"}
+{"mode":"outside","name":"default","home":"/h","boundary":"/w/foo","chain":["/h","/w/foo"]}
+
+# an explicit name wins over the host default, and the boundary is the file that names it
+include "tainon"; . as $f | discover($f)
+{"pwd":"/w/foo/src","homes":{"default":{"path":"/h","file":false},"work":{"path":"/k","file":false}},"walk":[{"dir":"/w/foo/src","home":null},{"dir":"/w/foo","home":"work"}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq"}
+{"mode":"outside","name":"work","home":"/k","boundary":"/w/foo","chain":["/w/foo","/w/foo/src"]}
+
+include "tainon"; . as $f | try discover($f) catch .
+{"pwd":"/w/foo","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq"}
+"'/w/foo' is outside every home and has no .tainon.jq in it or any parent: this directory has not opted in (try: echo . > .tainon.jq)"
+
+include "tainon"; . as $f | try discover($f) catch .
+{"pwd":"/w/foo","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":null,"hostConfigFile":"/cfg/config.jq"}
+"no .tainon.jq names a home and the host config has no default .home: add .home = \"<name>\" to '/w/foo/.tainon.jq', or a default .home to '/cfg/config.jq'"
+
+include "tainon"; . as $f | try discover($f) catch .
+{"pwd":"/w/foo","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/w/foo","home":"nope"}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq"}
+"home 'nope' is not defined in .homes in '/cfg/config.jq'"
+
+include "tainon"; . as $f | try discover($f) catch .
+{"pwd":"/w/foo","homes":{"default":{"path":null,"file":false}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq"}
+"home 'default' does not map to a directory on this host (see .homes in '/cfg/config.jq')"
+
+# ---- the plan: mounts, workdir, and tags ----
+
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} | plan($d; $f) | {mounts, workdir, overlay, finalTag, env}
+{"pwd":"/h/vc/plain","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+{"mounts":[{"src":"/h","dst":"/home/user","role":"home"}],"workdir":"/home/user/vc/plain","overlay":false,"finalTag":"tainon:workbench-claude","env":{"HOME":"/home/user","USER":"user"}}
+
+# a worktree outside every home is mounted at its own path, and a subdirectory inherits the fragment above it
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} | plan($d; $f) | {mounts, workdir}
+{"pwd":"/w/foo/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+{"mounts":[{"src":"/h","dst":"/home/user","role":"home"},{"src":"/w/foo","dst":"/w/foo","role":"boundary","defaulted":true}],"workdir":"/w/foo/src"}
+
+# a relative .at is under the home mount point, and the workdir follows the deepest mount that contains $PWD
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/h/vc/plain", at: "mnt/plain", dockerfile: null}]} | plan($d; $f) | {mounts: [.mounts[] | [.src, .dst]], workdir}
+{"pwd":"/h/vc/plain","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/h/vc/plain","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+{"mounts":[["/h","/home/user"],["/h/vc/plain","/home/user/mnt/plain"]],"workdir":"/home/user/mnt/plain"}
+
+# the tag is the home's name plus the project's place in it
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | [.overlay, .overlayTag, .finalTag]
+{"pwd":"/foo/bar/baz/buzz","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz/buzz","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+[true,"tainon:default-baz-buzz","tainon:default-baz-buzz-claude"]
+
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | .overlayTag
+{"pwd":"/foo/bar","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"tainon:default"
+
+# ---- the plan: per-tool settings, and images ----
+
+# a tool's packages stay out of the shared overlay (its env was already folded into the shared env)
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user", A: "tool", B: 2}, apt: [], toolApt: ["ripgrep"], recs: []} | plan($d; $f) | {env, apt, toolApt, overlay}
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+{"env":{"HOME":"/home/user","USER":"user","A":"tool","B":"2"},"apt":[],"toolApt":["ripgrep"],"overlay":false}
+
+include "tainon"; . as $f | discover($f) as $d | [{tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []}, {tool: "claude", cliImage: "ghcr.io/x/claude:1", prefix: "tainon", env: {USER: "user"}, apt: [], image: "ignored/by-cli", recs: []}, {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], image: "mine/claude", recs: []}] | map(plan($d; $f) | .image)
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["tainon/claude","ghcr.io/x/claude:1","mine/claude"]
+
+# ---- the plan: warnings ----
+
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: [{dir: "/h", at: null, dockerfile: ".tainon.dockerfile"}, {dir: "/h/vc/p", at: null, dockerfile: ".tainon.dockerfile"}]} | plan($d; $f) | {dockerfile, warnings}
+{"pwd":"/h/vc/p","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/h/vc/p","home":null},{"dir":"/h","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+{"dockerfile":"/h/vc/p/.tainon.dockerfile","warnings":["more than one .tainon.dockerfile in the chain (Dockerfiles do not compose): using '/h/vc/p/.tainon.dockerfile', ignoring '/h/.tainon.dockerfile'",".apt is ignored because '/h/vc/p/.tainon.dockerfile' is in use (.tainon.dockerfile and .apt do not compose)"]}
+
+# a worktree whose own path lands inside the home mount point shadows part of the home, so it warns (an explicit .at would not)
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/h", at: "/w", dockerfile: null}]} | plan($d; $f) | .warnings
+{"pwd":"/w/foo","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["'/w/foo' would be mounted at its own path, which is inside the home mount point '/w' and shadows part of the home; set .at explicitly to silence this"]
+
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/h", at: "/w", dockerfile: null}, {dir: "/w/foo", at: "/w/foo", dockerfile: null}]} | plan($d; $f) | .warnings
+{"pwd":"/w/foo","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+[]
+
+# ---- the plan: errors ----
+
+include "tainon"; . as $f | discover($f) as $d | ["Bad Name", "root:x", "tab\tname"] | map(. as $name | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: $name}, apt: [], tools: {}, recs: []} | plan($d; $f) | "ok") catch .)
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["invalid username \"Bad Name\" (.env.USER must match '^[^:[:space:][:cntrl:]]+$')","invalid username \"root:x\" (.env.USER must match '^[^:[:space:][:cntrl:]]+$')","invalid username \"tab\\tname\" (.env.USER must match '^[^:[:space:][:cntrl:]]+$')"]
+
+# usernames are only held to what passwd needs, and real hosts have uppercase, dotted, and domain-style names
+include "tainon"; . as $f | discover($f) as $d | ["Tianon.Gravi", "user@corp", "1abc"] | map(. as $name | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: $name}, apt: [], tools: {}, recs: []} | plan($d; $f) | .user.name) catch .)
+{"pwd":"/h/x","uid":1000,"gid":1000,"pid":"1","user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["Tianon.Gravi","user@corp","1abc"]
+
+include "tainon"; . as $f | discover($f) as $d | [{apt: ["foo; rm -rf /"]}, {env: {"BAD NAME": "1"}}, {env: {X: {a: 1}}}, {env: {X: "a\nb"}}, {env: {HOME: "relative"}}] | map(. as $change | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} + $change | plan($d; $f) | "ok") catch .)
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["invalid package name \"foo; rm -rf /\"","invalid environment variable name \"BAD NAME\"",".env.X must be a string (got object)",".env.X contains a newline","invalid HOME \"relative\""]
+
+include "tainon"; . as $f | discover($f) as $d | [[{dir: "/h/x", at: "../escape", dockerfile: null}], [{dir: "/h/x", at: "/has,comma", dockerfile: null}], [{dir: "/h/x", at: "/home/user", dockerfile: null}], [{dir: "/h/x", at: null, dockerfile: "../x"}], [{dir: "/h/x", at: null, dockerfile: "/etc/passwd"}]] | map(. as $recs | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: $recs} | plan($d; $f) | "ok") catch .)
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["'/h/x/.tainon.jq': .at may not contain ..","'/h/x/.tainon.jq': .at contains a character that cannot go in a mount","two mounts at the same destination '/home/user': '/h', '/h/x'","'/h/x/.tainon.jq': .dockerfile must be a relative path without ..","'/h/x/.tainon.jq': .dockerfile must be a relative path without .."]
+
+# the host config must live outside every mount, or the agent could edit it
+include "tainon"; . as $f | discover($f) as $d | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} | plan($d; $f) | "ok") catch .
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/h/.config/tainon/config.jq","hostConfigDirs":["/h/.config/tainon"]}
+"the host config directory '/h/.config/tainon' is inside the mounted directory '/h', so the agent could edit it; move one of them"
+
+# ---- grafting: what a tool image says about itself ----
+
+include "tainon"; . as [$plan, $inspect] | graft_spec($plan; $inspect)
+[{"graft":null,"toolApt":["ripgrep"]},{"Config":{"Labels":{"xyz.tianon.vc.tainon.graft":"[\"/usr/local/bin/claude\",\"/usr/local/bin/ep.sh\"]","xyz.tianon.vc.tainon.apt":"[\"libseccomp2\"]"}}}]
+{"graft":["/usr/local/bin/claude","/usr/local/bin/ep.sh"],"apt":["libseccomp2","ripgrep"]}
+
+# the host-tier jq wins over the labels (that is how a non-tainon image gets force-grafted)
+include "tainon"; . as [$plan, $inspect] | graft_spec($plan; $inspect) | .graft
+[{"graft":["/opt/x"],"toolApt":[]},{"Config":{"Labels":{"xyz.tianon.vc.tainon.graft":"[\"/usr/local/bin/claude\"]"}}}]
+["/opt/x"]
+
+# an image with no graft config cannot be composed
+include "tainon"; . as [$plan, $inspect] | graft_spec($plan; $inspect)
+[{"graft":null,"toolApt":[]},{"Config":{}}]
+{"graft":null,"apt":[]}
+
+include "tainon"; . as [$plan, $inspect] | try graft_spec($plan; $inspect) catch .
+[{"graft":null,"toolApt":[]},{"Config":{"Labels":{"xyz.tianon.vc.tainon.graft":"not json"}}}]
+"label 'xyz.tianon.vc.tainon.graft' is not valid JSON"
+
+# graft paths only have to be absolute and fit on one line, because they are quoted when they are used
+include "tainon"; . as [$plan, $inspect] | graft_spec($plan; $inspect).graft
+[{"graft":null,"toolApt":[]},{"Config":{"Labels":{"xyz.tianon.vc.tainon.graft":"[\"/opt/my tool\",\"/usr/lib/x+y\"]"}}}]
+["/opt/my tool","/usr/lib/x+y"]
+
+include "tainon"; . as [$plan, $inspect] | ["[\"usr/local\"]", "[\"/a\\nb\"]"] | map(. as $g | try graft_spec($plan; ($inspect | .Config.Labels["xyz.tianon.vc.tainon.graft"] = $g)) catch .)
+[{"graft":null,"toolApt":[]},{"Config":{"Labels":{}}}]
+["graft paths must be an array of absolute paths","graft paths must be an array of absolute paths"]
+
+# ---- Dockerfiles ----
+
+include "tainon"; overlay_dockerfile({workbench: "tainon/workbench", apt: ["openssh-client", "rsync"]}) | split("\n")
+null
+["FROM tainon/workbench","USER root","","RUN set -eux; \\","\tapt-get install --update -y --no-install-recommends \\","\t\t'openssh-client' \\","\t\t'rsync' \\","\t; \\","\tapt-get dist-clean",""]
+
+# the final Dockerfile is ordered for cache: packages, then passwd, then ENV, then the graft, then ENTRYPOINT and CMD
+include "tainon"; . as [$plan, $spec, $toolInspect, $targetInspect] | final_dockerfile($plan; $spec; $toolInspect; $targetInspect; "tainon/workbench") | split("\n") | map(select(test("^(FROM|USER|ENV|ENTRYPOINT|CMD|RUN --mount)|apt-get install|> /etc/passwd")))
+[{"image":"tainon/claude","user":{"name":"user","uid":1000,"gid":1000,"home":"/home/user"}},{"graft":["/usr/local/bin/claude","/usr/local/bin/ep.sh"],"apt":["libseccomp2"]},{"Config":{"Env":["PATH=/usr/bin","A=1"],"Entrypoint":["ep.sh"],"Cmd":["claude"]}},{"Config":{"Env":["PATH=/usr/bin"]}}]
+["FROM tainon/workbench","USER root","\tapt-get install --update -y --no-install-recommends \\","\tprintf '%s\\n' 'root:x:0:0:root:/root:/bin/bash' 'nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin' 'user:x:1000:1000::/home/user:/bin/bash' > /etc/passwd; \\","ENV \\","RUN --mount=type=bind,from=tainon/claude,source=/,target=/tainon-graft \\","ENTRYPOINT [\"ep.sh\"]","CMD [\"claude\"]"]
+
+# the graft is a tar of exactly the declared paths, with the paths and all their parents touched to the epoch
+include "tainon"; . as [$plan, $spec, $toolInspect, $targetInspect] | final_dockerfile($plan; $spec; $toolInspect; $targetInspect; "tainon/workbench") | split("\n") | map(select(test("^\t(\t'|touch -h -d @0 '/usr')")))
+[{"image":"tainon/claude","user":{"name":"user","uid":1000,"gid":1000,"home":"/home/user"}},{"graft":["/usr/local/bin/claude","/usr/local/bin/ep.sh"],"apt":[]},{"Config":{}},{"Config":{}}]
+["\t\t'usr/local/bin/claude' 'usr/local/bin/ep.sh' \\","\ttouch -h -d @0 '/usr' '/usr/local' '/usr/local/bin' '/usr/local/bin/claude' '/usr/local/bin/ep.sh'"]
+
+# all variables share one ENV instruction; PATH is merged (the tool's extra entries are appended) and never replaced, and unchanged variables are not repeated
+include "tainon"; . as [$plan, $spec, $toolInspect, $targetInspect] | final_dockerfile($plan; $spec; $toolInspect; $targetInspect; "tainon/workbench") | split("\n") | map(select(test("^(ENV |\t[A-Za-z_]+=\")")))
+[{"image":"tainon/claude","user":{"name":"user","uid":1000,"gid":1000,"home":"/home/user"}},{"graft":["/opt/t"],"apt":[]},{"Config":{"Env":["PATH=/opt/t/bin:/opt/go/bin:/usr/bin","SAME=1","NEW=2"]}},{"Config":{"Env":["PATH=/opt/go/bin:/usr/bin","SAME=1"]}}]
+["ENV \\","\tNEW=\"2\" \\","\tPATH=\"/opt/go/bin:/usr/bin:/opt/t/bin\""]
+
+# ENV values are always quoted, with Dockerfile escaping of backslash, double quote, and dollar
+include "tainon"; . as [$plan, $spec, $toolInspect, $targetInspect] | final_dockerfile($plan; $spec; $toolInspect; $targetInspect; "tainon/workbench") | split("\n") | map(select(test("^(ENV |\t[A-Za-z_]+=\")")))
+[{"image":"tainon/claude","user":{"name":"user","uid":1000,"gid":1000,"home":"/home/user"}},{"graft":["/opt/t"],"apt":[]},{"Config":{"Env":["Q=a\"b$c\\d","EMPTY=","SPACED=a b"]}},{"Config":{}}]
+["ENV \\","\tQ=\"a\\\"b\\$c\\\\d\" \\","\tEMPTY=\"\" \\","\tSPACED=\"a b\""]
+
+# a tool with no entrypoint or cmd resets them instead of inheriting the target's
+include "tainon"; . as [$plan, $spec, $toolInspect, $targetInspect] | final_dockerfile($plan; $spec; $toolInspect; $targetInspect; "tainon/workbench") | split("\n") | map(select(startswith("ENTRYPOINT") or startswith("CMD")))
+[{"image":"tainon/claude","user":{"name":"user","uid":1000,"gid":1000,"home":"/home/user"}},{"graft":["/opt/t"],"apt":[]},{"Config":{}},{"Config":{}}]
+["ENTRYPOINT []","CMD []"]
+
+# passwd and group are written wholesale, and an id that collides with a system user replaces it
+include "tainon"; [passwd_lines({name: "user", uid: 1000, gid: 1000, home: "/home/user"}), passwd_lines({name: "u", uid: 65534, gid: 65534, home: "/h"}), group_lines({name: "user", uid: 1000, gid: 1000, home: "/h"}), group_lines({name: "g", uid: 65534, gid: 65534, home: "/h"})]
+null
+[["root:x:0:0:root:/root:/bin/bash","nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin","user:x:1000:1000::/home/user:/bin/bash"],["root:x:0:0:root:/root:/bin/bash","u:x:65534:65534::/h:/bin/bash"],["root:x:0:","nogroup:x:65534:","user:x:1000:"],["root:x:0:","g:x:65534:"]]
+
+include "tainon"; ["/usr/local/bin/claude", "/usr/local", "/x"] | map(ancestors)
+null
+[["/usr","/usr/local","/usr/local/bin"],["/usr"],[]]
+
+# ---- docker run ----
+
+include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img")
+[{"tool":"claude","slug":"default-x","mounts":[{"src":"/h","dst":"/home/user"}],"env":{"USER":"u","HOME":"/home/user"},"workdir":"/home/user"},{"pwd":"/h/x","pid":"NNN","tty":true,"tz":"UTC","hasLocaltime":true,"hasTimezone":false,"uid":1,"gid":2}]
+["run","--rm","--interactive","--init","--security-opt","no-new-privileges","--name","tainon-default-x-claude-NNN","--label","xyz.tianon.vc.tainon.tool=claude","--label","xyz.tianon.vc.tainon.dir=/h/x","--tty","--env","TERM","--env","COLORTERM=truecolor","--env","TZ=UTC","--mount","type=bind,src=/etc/localtime,dst=/etc/localtime,ro","--user","1:2","--mount","type=bind,src=/h,dst=/home/user","--env","USER=u","--env","HOME=/home/user","--workdir","/home/user","img"]
+
+include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img") | index("--tty")
+[{"tool":"claude","slug":"s","mounts":[],"env":{},"workdir":"/"},{"pwd":"/h","pid":"NNN","tty":false,"tz":"","hasLocaltime":false,"hasTimezone":false,"uid":1,"gid":2}]
+null
+
+# ---- the helpers ----
+
+# rel_to is null unless the path is the directory or under it, and under is just that
+include "tainon"; [rel_to("/a"; "/a"), rel_to("/a"; "/a/b/c"), rel_to("/"; "/x/y"), rel_to("/a"; "/ab"), rel_to("/a/b"; "/a"), (try rel_to(null; "/a") catch .), under("/a"; "/ab"), under("/"; "/x")]
+null
+["","b/c","x/y",null,null,"rel_to needs two strings, not [null,\"/a\"]",false,true]
+
+# a message is only evaluated when the check fails, so it may assume things the check was there to establish
+include "tainon"; "x" | must(test("x"); .a.b.c)
+null
+"x"
+
+# a tool name has to be safe to splice, and docker judges the rest
+include "tainon"; ["-x", "a b", "a,b", "a$b", "ok.name_1"] | map(test(re_token))
+null
+[false,false,false,false,true]
+
+# apt accepts more than plain names (a version, a release, a glob), but never an option
+include "tainon"; ["libssl-dev", "pkg=1.2-3", "pkg/trixie-backports", "libfoo*", "g++", "-oFoo=1", "a b", "", "x\ny"] | map(test(re_apt))
+null
+[true,true,true,true,true,false,false,false,false]
+
+# package names are always quoted
+include "tainon"; apt_block(["libssl-dev", "pkg=1.2-3", "libfoo*", "it's"])[2:6]
+null
+["\t\t'libssl-dev' \\","\t\t'pkg=1.2-3' \\","\t\t'libfoo*' \\","\t\t'it'\\''s' \\"]
+
+# a symlinked host config file really lives somewhere else, which must not be writable by the agent either
+include "tainon"; . as $f | discover($f) as $d | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} | plan($d; $f) | "ok") catch .
+{"pwd":"/h/x","uid":1000,"gid":1000,"pid":"1","user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg","/h/dotfiles/tainon"]}
+"the host config directory '/h/dotfiles/tainon' is inside the mounted directory '/h', so the agent could edit it; move one of them"
+
+# vim:set ft=jq:

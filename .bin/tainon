@@ -1,0 +1,340 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# run an LLM agent harness in a container, composed from a tool image, the workbench image, and whatever the current directory needs
+# see tainon.md: Bash here is only glue (facts in, files and docker out), and every decision is a function in tainon.jq
+
+self="$(readlink -ve "$BASH_SOURCE")"
+selfDir="$(dirname "$self")"
+
+die() { echo >&2 "error: $*"; exit 1; }
+warn() { echo >&2 "warning: $*"; }
+
+# jq with our library on the module path (every program starts with: include "tainon";)
+_jq() { jq -L "$selfDir" "$@"; }
+
+# runs a jq program that prints shell (see sh_vars), and evaluates that only once jq has succeeded (an eval of "$(jq ...)" would hide a failure)
+eval_jq() {
+	local code
+	code="$(_jq --raw-output "$@")"
+	eval "$code"
+}
+
+usage() {
+	cat <<-'EOU'
+		usage: tainon [--pull=always|missing|never] [--dry-run] <tool|image> [args...]
+
+		  <tool>   a tool name ("claude"), run as <prefix>/<tool>
+		  <image>  anything containing "/", ":", or "@" is an image reference
+
+		  --pull=missing   (default) pull the workbench and tool image if missing
+		  --pull=always    always pull them
+		  --pull=never     never pull them
+		  --dry-run        print the generated Dockerfiles and the "docker run"
+		                   command instead of building and running
+
+		TAINON_PULL and TAINON_DRY_RUN set the same things from the environment.
+
+		Run through a symlink named after a tool (ln -s tainon ~/bin/claude), it is
+		that tool: no flags are parsed and every argument goes to the tool, so the
+		environment variables are the only way to say --pull or --dry-run there.
+	EOU
+}
+
+pull="${TAINON_PULL:-missing}"
+dryRun="${TAINON_DRY_RUN:-}"
+if [ "$(basename "$BASH_SOURCE")" != "$(basename "$self")" ]; then
+	# a symlink named after a tool: it is that tool, and every argument is the tool's
+	ref="$(basename "$BASH_SOURCE")"
+else
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--pull=*) pull="${1#--pull=}" ;;
+			--pull) [ "$#" -ge 2 ] || die '--pull needs a value'; pull="$2"; shift ;;
+			--dry-run) dryRun=1 ;;
+			-h | --help) usage; exit 0 ;;
+			--) shift; break ;;
+			-*) usage >&2; die "unknown flag: '$1'" ;;
+			*) break ;;
+		esac
+		shift
+	done
+	if [ "$#" -lt 1 ]; then usage >&2; exit 1; fi
+	ref="$1"; shift
+fi
+case "$pull" in
+	always | missing | never) ;;
+	*) die "invalid --pull value: '$pull' (always, missing, or never)" ;;
+esac
+
+uid="$(id -u)"
+gid="$(id -g)"
+if ! user="$(id -un 2>/dev/null)"; then
+	# a host can lack a passwd entry for its own uid (and "id -un" prints the number before failing, so its output is discarded)
+	user="${USER:-user}"
+fi
+[ "$uid" != 0 ] || die 'refusing to run as root (uid 0): nobody should run this as root'
+
+# the PID of this process is the PID of "docker run" too (it is exec'd), which keeps container names unique (a dry run says NNN so its output never changes)
+pid="$$"
+if [ -n "$dryRun" ]; then pid=NNN; fi
+
+# ---- facts ----
+
+base="$(_jq --null-input --compact-output --arg ref "$ref" --arg user "$user" 'include "tainon"; guarded(base_config($ref; $user))')"
+tool="$(jq <<<"$base" --raw-output '.tool')"
+pwdResolved="$(readlink -vf -- "$PWD")"
+
+# arguments every .tainon.jq (and the host config) can see
+named=( --arg pwd "$pwdResolved" --argjson uid "$uid" --argjson gid "$gid" --arg tool "$tool" )
+
+# in-tree files are written by the agent, so they run without our environment ($ENV must not leak into them)
+eval_in_tree() { # file dir < input
+	local file="$1"; shift
+	local dir="$1"; shift
+	env -i PATH="$PATH" jq --compact-output "${named[@]}" --arg dir "$dir" --from-file "$file"
+}
+
+# the host tier is trusted, and lives outside every mount
+hostDir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/tainon"
+hostFile="$hostDir/config.jq"
+cfg="$base"
+if [ -f "$hostFile" ]; then
+	cfg="$(jq <<<"$cfg" --compact-output "${named[@]}" --arg dir "$hostDir" --from-file "$hostFile")" || die "failed to evaluate '$hostFile'"
+fi
+cfg="$(_jq <<<"$cfg" --compact-output --arg file "$hostFile" 'include "tainon"; guarded(host_stage($file))')"
+
+# where the host config really lives: its directory, and wherever the file itself resolves to (it may be a symlink into somewhere an agent can write)
+hostDirs=()
+hostDirReal="$(readlink -f -- "$hostDir" 2>/dev/null || :)"
+if [ -n "$hostDirReal" ]; then hostDirs+=( "$hostDirReal" ); fi
+if [ -e "$hostFile" ] || [ -L "$hostFile" ]; then
+	hostDirs+=( "$(dirname "$(readlink -f -- "$hostFile")")" )
+fi
+
+# homes: name -> { path (resolved, or null), file }
+# TODO accept an object form for a home ({ path, ... }) when the first per-home field shows up, with a string staying the shorthand for { path }
+eval_jq <<<"$cfg" 'include "tainon"; guarded({ homes: [ homes_list ] } | sh_vars)'
+homeArgs=()
+for (( i = 0; i < ${#homes[@]}; i += 2 )); do
+	[ -n "${homes[i]}" ] || continue
+	resolved="$(readlink -f -- "${homes[i + 1]}" 2>/dev/null || :)"
+	[ -d "$resolved" ] || resolved=
+	hasFile=
+	if [ -n "$resolved" ] && [ -f "$resolved/.tainon.jq" ]; then hasFile=1; fi
+	homeArgs+=( "${homes[i]}" "$resolved" "$hasFile" )
+done
+# (inside is set when $PWD is inside one of them, which decides whether the files above it have to be run to learn which home they name)
+eval_jq --null-input --arg pwd "$pwdResolved" '
+	include "tainon";
+	$ARGS.positional as $p
+	| [ range(0; $p | length; 3) ]
+	| map({
+		key: $p[.],
+		value: {
+			path: (if $p[. + 1] == "" then null else $p[. + 1] end),
+			file: ($p[. + 2] != ""),
+		},
+	})
+	| from_entries
+	| {
+		homesJson: tojson,
+		inside: (inside_home(.; $pwd) != null),
+	}
+	| sh_vars
+' --args ${homeArgs[@]+"${homeArgs[@]}"}
+
+# every .tainon.jq from $PWD up to /, innermost first
+files=()
+dir="$pwdResolved"
+while :; do
+	if [ -f "$dir/.tainon.jq" ]; then files+=( "$dir" ); fi
+	[ "$dir" != / ] || break
+	dir="$(dirname "$dir")"
+done
+
+# the home name each one sets for itself (if any), which only matters outside every home: there a file is how a directory opts in, so each is run once to learn the name,
+# because the chain cannot be built before the home is known (and each file runs again in the chain, with the config it will really get)
+walkArgs=()
+for dir in ${files[@]+"${files[@]}"}; do
+	name=
+	if [ -z "$inside" ]; then
+		name="$(
+			eval_in_tree "$dir/.tainon.jq" "$dir" <<<"$cfg" \
+				| _jq --raw-output 'include "tainon"; guarded(home_name)'
+		)" || die "failed to evaluate '$dir/.tainon.jq'"
+	fi
+	walkArgs+=( "$dir" "$name" )
+done
+walk="$(
+	jq --null-input --compact-output '
+		$ARGS.positional as $p
+		| [ range(0; $p | length; 2) ]
+		| map({ dir: $p[.], home: (if $p[. + 1] == "" then null else $p[. + 1] end) })
+	' --args ${walkArgs[@]+"${walkArgs[@]}"}
+)"
+
+tz="${TZ:-}"
+if [ -z "$tz" ] && [ -s /etc/timezone ]; then
+	tz="$(< /etc/timezone)"
+fi
+tty=false
+if [ -t 0 ] && [ -t 1 ]; then tty=true; fi
+hasLocaltime=false
+if [ -e /etc/localtime ]; then hasLocaltime=true; fi
+hasTimezone=false
+if [ -s /etc/timezone ]; then hasTimezone=true; fi
+
+facts="$(
+	jq --null-input --compact-output \
+		--arg pwd "$pwdResolved" --arg pid "$pid" \
+		--argjson uid "$uid" --argjson gid "$gid" --arg user "$user" \
+		--argjson tty "$tty" --arg tz "$tz" \
+		--argjson hasLocaltime "$hasLocaltime" --argjson hasTimezone "$hasTimezone" \
+		--argjson homes "$homesJson" --argjson walk "$walk" --argjson cfg "$cfg" \
+		--arg hostConfigFile "$hostFile" \
+		'
+			{
+				$pwd,
+				$uid,
+				$gid,
+				$pid,
+				$user,
+				$tty,
+				$tz,
+				$hasLocaltime,
+				$hasTimezone,
+				$homes,
+				$walk,
+				defaultHome: $cfg.defaultHome,
+				hostConfigFile: $hostConfigFile,
+				hostConfigDirs: ($ARGS.positional | unique),
+			}
+		' --args ${hostDirs[@]+"${hostDirs[@]}"}
+)"
+
+# ---- home, chain, plan ----
+
+disc="$(_jq --null-input --compact-output --argjson f "$facts" 'include "tainon"; guarded(discover($f))')"
+
+eval_jq <<<"$disc" 'include "tainon"; { chain } | sh_vars'
+for dir in ${chain[@]+"${chain[@]}"}; do
+	hasDockerfile=false
+	if [ -f "$dir/.tainon.dockerfile" ]; then hasDockerfile=true; fi
+	after="$(eval_in_tree "$dir/.tainon.jq" "$dir" <<<"$cfg")" || die "failed to evaluate '$dir/.tainon.jq'"
+	cfg="$(_jq <<<"$after" --compact-output --argjson before "$cfg" --arg dir "$dir" --argjson hasDockerfile "$hasDockerfile" 'include "tainon"; guarded(stage($before; $dir; $hasDockerfile))')"
+done
+
+plan="$(_jq <<<"$cfg" --compact-output --argjson d "$disc" --argjson f "$facts" 'include "tainon"; guarded(plan($d; $f))')"
+
+eval_jq <<<"$plan" '
+	include "tainon";
+	{
+		warnings,
+		image,
+		workbench,
+		overlayTag,
+		finalTag,
+		dockerfile,
+		overlay,
+	}
+	| sh_vars
+'
+for warning in ${warnings[@]+"${warnings[@]}"}; do
+	warn "$warning"
+done
+
+# ---- images ----
+
+ensure_image() { # image
+	local img="$1"
+	[ -z "$dryRun" ] || return 0
+	case "$pull" in
+		always) docker pull "$img" >&2 || die "failed to pull '$img'" ;;
+		missing) if ! docker image inspect "$img" &> /dev/null; then docker pull "$img" >&2 || die "failed to pull '$img'"; fi ;;
+	esac
+}
+
+# prints the image's JSON, and in a dry run a missing image just yields an empty description
+inspect_image() { # image
+	local out
+	if out="$(docker image inspect --format '{{ json . }}' "$1" 2>/dev/null)"; then
+		printf '%s\n' "$out"
+	elif [ -n "$dryRun" ]; then
+		warn "image '$1' is not available locally (dry run: continuing with an empty description)"
+		echo '{"Config":{}}'
+	else
+		die "image '$1' not found locally (--pull=$pull)"
+	fi
+}
+
+build() { # tag dockerfile-text docker-command...
+	local tag="$1"; shift
+	local text="$1"; shift
+	# what is left is the docker command: "build", or "buildx build" for a Dockerfile that needs BuildKit (only the final one does, for RUN --mount)
+	if [ -n "$dryRun" ]; then
+		printf '# ---- docker %s --tag %s -\n%s\n' "$*" "$tag" "$text"
+	else
+		# a cached build is quiet and a failed one shows everything (stdout and stderr, since which of them has the log depends on the builder)
+		# TODO show a slow build's output while it runs (for example, follow the log once it has run for a few seconds), so a first build does not look hung
+		local out
+		if ! out="$(docker "$@" --tag "$tag" - <<<"$text" 2>&1)"; then
+			printf '%s\n' "$out" >&2
+			die "failed to build '$tag'"
+		fi
+	fi
+}
+
+ensure_image "$image"
+toolInspect="$(inspect_image "$image")"
+spec="$(_jq --null-input --compact-output --argjson plan "$plan" --argjson ti "$toolInspect" 'include "tainon"; guarded(graft_spec($plan; $ti))')"
+
+if ! jq <<<"$spec" --exit-status '.graft != null' > /dev/null; then
+	# no graft config means nothing to compose, so the image runs as it is
+	warn "image '$image' has no graft config (no xyz.tianon.vc.tainon.graft label and no .graft); running it as-is"
+	if [ -n "$overlay" ]; then
+		warn "ignoring .apt and .tainon.dockerfile: they cannot be applied to '$image'"
+	fi
+	runImage="$image"
+else
+	ensure_image "$workbench"
+	target="$workbench"
+	targetInspect=
+	if [ -n "$overlay" ]; then
+		target="$overlayTag"
+		if [ -n "$dockerfile" ]; then
+			[ -f "$dockerfile" ] || die "'$dockerfile' does not exist"
+			real="$(readlink -ve -- "$dockerfile")"
+			case "$real" in
+				"$(dirname "$dockerfile")"/*) ;;
+				*) die "'$dockerfile' resolves outside its own directory ('$real')" ;;
+			esac
+			text="$(< "$dockerfile")"
+		else
+			text="$(_jq --null-input --raw-output --argjson plan "$plan" 'include "tainon"; guarded(overlay_dockerfile($plan))')"
+		fi
+		build "$target" "$text" build
+		if [ -z "$dryRun" ]; then targetInspect="$(inspect_image "$target")"; fi
+	fi
+	if [ -z "$targetInspect" ]; then
+		# (in a dry run an overlay does not exist yet, so its environment is approximated by the workbench's)
+		targetInspect="$(inspect_image "$workbench")"
+	fi
+	text="$(_jq --null-input --raw-output --argjson plan "$plan" --argjson spec "$spec" --argjson ti "$toolInspect" --argjson gi "$targetInspect" --arg target "$target" 'include "tainon"; guarded(final_dockerfile($plan; $spec; $ti; $gi; $target))')"
+	build "$finalTag" "$text" buildx build
+	runImage="$finalTag"
+fi
+
+# ---- run ----
+
+eval_jq --null-input --argjson plan "$plan" --argjson f "$facts" --arg image "$runImage" 'include "tainon"; guarded({ argv: run_argv($plan; $f; $image) } | sh_vars)'
+[ "${#argv[@]}" -gt 0 ] || die 'internal error: failed to generate the "docker run" arguments'
+
+if [ -n "$dryRun" ]; then
+	printf '# ---- docker'
+	printf ' %q' "${argv[@]}" "$@"
+	printf '\n'
+	exit 0
+fi
+
+exec docker "${argv[@]}" "$@"
