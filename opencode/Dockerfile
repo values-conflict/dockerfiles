@@ -32,42 +32,6 @@ RUN set -eux; \
 
 FROM base
 
-RUN set -eux; \
-	apt-get update; \
-	apt-get install -y --no-install-recommends \
-		bzip2 \
-		curl \
-		file \
-		gawk \
-		git \
-		jq \
-		xxd \
-		\
-# C deps
-		autoconf automake libtool \
-		g++ \
-		gcc \
-		libc6-dev \
-		make \
-		pkg-config \
-		\
-		libseccomp-dev \
-	; \
-	if grep -q bookworm /etc/os-release; then \
-		rm -rf /var/lib/apt/lists/*; \
-	else \
-		apt-get dist-clean; \
-	fi
-
-ENV GOTOOLCHAIN local
-ENV PATH /usr/local/go/bin:$PATH
-COPY --from=golang /usr/local/go /usr/local/go
-RUN go version
-
-# a Tianon-specific need - running containerd unprivileged inside containers
-RUN install --directory --mode=1777 /run/containerd /var/lib/containerd
-# (we don't embed the necessary config for this to actually work here because it has to embed specific explicit uid/gid 😔)
-
 COPY --from=opencode /opencode /usr/local/bin/
 # smoke test
 RUN set -eux; \
@@ -94,3 +58,6 @@ RUN set -eux; \
 COPY docker-entrypoint.sh /usr/local/bin/
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["opencode"]
+
+# how tainon grafts this image into another one (see .bin/tainon.md)
+LABEL xyz.tianon.vc.tainon.graft '[ "/usr/local/bin/opencode", "/usr/local/bin/docker-entrypoint.sh" ]'

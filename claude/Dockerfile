@@ -39,42 +39,6 @@ RUN set -eux; \
 
 FROM base
 
-RUN set -eux; \
-	apt-get update; \
-	apt-get install -y --no-install-recommends \
-		bzip2 \
-		curl \
-		file \
-		gawk \
-		git \
-		jq \
-		xxd \
-		\
-# C deps
-		autoconf automake libtool \
-		g++ \
-		gcc \
-		libc6-dev \
-		make \
-		pkg-config \
-		\
-		libseccomp-dev \
-	; \
-	if grep -q bookworm /etc/os-release; then \
-		rm -rf /var/lib/apt/lists/*; \
-	else \
-		apt-get dist-clean; \
-	fi
-
-ENV GOTOOLCHAIN local
-ENV PATH /usr/local/go/bin:$PATH
-COPY --from=golang /usr/local/go /usr/local/go
-RUN go version
-
-# a Tianon-specific need - running containerd unprivileged inside Claude containers
-RUN install --directory --mode=1777 /run/containerd /var/lib/containerd
-# (we don't embed the necessary config for this to actually work here because it has to embed specific explicit uid/gid 😔)
-
 # disable the auto-updater
 # https://www.schemastore.org/claude-code-settings.json#:~:text=DISABLE_AUTOUPDATER
 ENV DISABLE_AUTOUPDATER 1
@@ -89,3 +53,6 @@ RUN setpriv --clear-groups --no-new-privs --reuid 1024 --regid=1024 claude --ver
 COPY docker-entrypoint.sh /usr/local/bin/
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["claude"]
+
+# how tainon grafts this image into another one (see .bin/tainon.md)
+LABEL xyz.tianon.vc.tainon.graft '[ "/usr/local/bin/claude", "/usr/local/bin/docker-entrypoint.sh" ]'

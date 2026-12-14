@@ -3,40 +3,13 @@ FROM node:26-trixie-slim
 RUN set -eux; \
 	apt-get update; \
 	apt-get install -y --no-install-recommends \
-		bzip2 \
 		ca-certificates \
-		curl \
-		file \
-		gawk \
-		git \
-		jq \
-		wget \
-		xxd \
-		\
-# C deps
-		autoconf automake libtool \
-		g++ \
-		gcc \
-		libc6-dev \
-		make \
-		pkg-config \
-		\
-		libseccomp-dev \
 	; \
 	if grep -q bookworm /etc/os-release; then \
 		rm -rf /var/lib/apt/lists/*; \
 	else \
 		apt-get dist-clean; \
 	fi
-
-ENV GOTOOLCHAIN local
-ENV PATH /usr/local/go/bin:$PATH
-COPY --from=golang /usr/local/go /usr/local/go
-RUN go version
-
-# a Tianon-specific need - running containerd unprivileged inside containers
-RUN install --directory --mode=1777 /run/containerd /var/lib/containerd
-# (we don't embed the necessary config for this to actually work here because it has to embed specific explicit uid/gid 😔)
 
 # shut *up* about updates, npm
 RUN npm config set update-notifier false
@@ -58,3 +31,6 @@ RUN set -eux; \
 COPY docker-entrypoint.sh /usr/local/bin/
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["pi"]
+
+# how tainon grafts this image into another one (see .bin/tainon.md)
+LABEL xyz.tianon.vc.tainon.graft '[ "/usr/local" ]'
