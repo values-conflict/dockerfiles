@@ -41,7 +41,7 @@ jobs:
     name: Generate Jobs
     runs-on: ubuntu-latest
     steps:
-      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
       - id: plan
         name: Generate Jobs
         env:
@@ -68,7 +68,7 @@ jobs:
     env:
       dir: ${{ matrix.dir }}
     steps:
-      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
       - name: Update
         id: update
         run: |
@@ -86,6 +86,8 @@ jobs:
           git commit -m "$message"
           git show
           echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - uses: tianon/actions/moby@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+        if: steps.update.outputs.changed
       - name: Build and Test
         if: steps.update.outputs.changed
         run: |
@@ -114,7 +116,7 @@ jobs:
         with:
           pattern: update-*
           path: ${{ runner.temp }}/updates
-      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
         with:
           fetch-depth: 0
           persist-credentials: true
@@ -137,5 +139,5 @@ jobs:
             fi
           done
           exit 1
-      - uses: tianon/actions/checkout/cleanup@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - uses: tianon/actions/checkout/cleanup@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
         if: always()

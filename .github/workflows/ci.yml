@@ -34,7 +34,7 @@ jobs:
     name: Generate Jobs
     runs-on: ubuntu-latest
     steps:
-      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
         with:
           # 2 reaches both parents of a PR's merge commit (HEAD^1 is the base), but a push's previous tip can be any distance back
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
@@ -76,7 +76,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/moby@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
       - name: Prepare Environment
         run: ${{ matrix.runs.prepare }}
       - name: Pull Dependencies
