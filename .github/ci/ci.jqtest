@@ -1,0 +1,73 @@
+# run with: jq -L .github/ci --run-tests .github/ci/ci.jqtest
+# "s($id; $parent)" builds a minimal source
+
+# an unchanged tree selects nothing
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("a"; null) + s("b"; null)) as $x | $x | changed($x) | keys
+null
+[]
+
+# only new or modified sources are selected, and removed ones do not matter
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("a"; null) + s("b2"; null)) | changed(s("a"; null) + s("b1"; null) + s("gone"; null)) | keys
+null
+["b2"]
+
+# an empty base selects everything
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("a"; null) + s("b"; null)) | changed({}) | keys
+null
+["a","b"]
+
+# a changed parent selects every descendant, even though their own sourceId is the same
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("p2"; null) + s("c"; "p2") + s("g"; "c") + s("other"; null)) | changed(s("p1"; null) + s("c"; "p1") + s("g"; "c") + s("other"; null)) | keys
+null
+["c","g","p2"]
+
+# tested results only count while they are still exactly what would be built
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("p1"; null) + s("c"; "p1")) as $tested | [ ($tested | identities.c) ] | all_current($tested), all_current(s("p2"; null) + s("c"; "p2"))
+null
+true
+false
+
+# a changed child is planned with its (unchanged) local parents, so it never builds on whatever a registry has
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("p"; null) + s("c"; "p") + s("g"; "c") + s("other"; null)) as $all | $all | {g} | with_parents($all) | keys
+null
+["c","g","p"]
+
+# a parent which is missing from the plan is an error, not a quiet pull
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; try (s("c"; "p") | groups) catch .
+null
+"source p is missing (a local parent has to be planned along with its children)"
+
+# everything which shares a parent is one group, built parents first, and unrelated images stay apart
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("p"; null) + s("c1"; "p") + s("c2"; "p") + s("g"; "c1") + s("other"; null)) | groups
+null
+[["other"],["p","c1","c2","g"]]
+
+# ... including when one image is a sibling of another one's parent
+include "ci"; def s($id; $p): {($id): {arches: {amd64: {parents: (if $p then {x: {sourceId: $p}} else {} end)}}}}; (s("p"; null) + s("x"; "p") + s("q"; "p") + s("y"; "q")) | groups
+null
+[["p","q","x","y"]]
+
+# a group is one job which builds the parent right before the child and only pulls what is not local
+include "ci"; def f($id; $from; $parent): {($id): {sourceId: $id, entries: [{Directory: $id, File: "Dockerfile"}], arches: {amd64: {tags: ["tainon/\($id):latest"], froms: [$from], platformString: "linux/amd64", parents: {($from): {sourceId: $parent}}}}}}; (f("p"; "debian:trixie"; null) + f("c"; "tainon/p:latest"; "p") + f("o"; "debian:trixie"; null)) | strategy | .matrix.include | map({ name, pull: .runs.pull, built: [ .runs.build | split("\n")[] | capture("--tag '(?<tag>[^']+)'").tag ] })
+null
+[{"name":"tainon/o:latest","pull":"docker pull 'debian:trixie'","built":["tainon/o:latest"]},{"name":"tainon/p:latest, tainon/c:latest","pull":"docker pull 'debian:trixie'","built":["tainon/p:latest","tainon/c:latest"]}]
+
+# nothing to build is an empty matrix (the workflow has to skip the job, since GHA rejects one)
+include "ci"; strategy
+{}
+{"fail-fast":false,"matrix":{"include":[]}}
+
+# a manual list may use spaces, commas, or newlines, and an empty one asks for everything
+include "ci"; map(name_list)
+["", " claude,sbx\n pi.dev "]
+[[],["claude","sbx","pi.dev"]]
+
+include "ci"; requested([]), requested(["sbx"])
+["claude","sbx"]
+["claude","sbx"]
+["sbx"]
+
+# a typo fails loudly instead of quietly building nothing
+include "ci"; try requested(["claud"]) catch .
+["claude"]
+"no such image(s): claud"

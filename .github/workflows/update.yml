@@ -1,0 +1,138 @@
+name: Auto-Update
+
+# "plan" lists what might have updates, each "update" job updates, builds, and tests one of them (with no ability to push), and "push" is the only writer
+# (there is deliberately no CI on the result: nothing gets pushed which was not already built and tested)
+
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: 'only update these directories, space separated (empty: everything)'
+        type: string
+      push:
+        description: 'push the results (otherwise, only show them)'
+        type: boolean
+        default: false
+  # TODO schedule (and have scheduled runs push) once this has proven itself
+
+defaults:
+  run:
+    shell: 'bash -Eeuo pipefail -x {0}'
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BASHBREW_NAMESPACE: tainon
+  GIT_AUTHOR_NAME: 'github-actions[bot]'
+  GIT_AUTHOR_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com'
+  GIT_COMMITTER_NAME: 'github-actions[bot]'
+  GIT_COMMITTER_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com'
+
+jobs:
+
+  plan:
+    name: Generate Jobs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - id: plan
+        name: Generate Jobs
+        env:
+          ONLY: ${{ inputs.images }}
+        run: |
+          files="$(git ls-files '*/versions.json')"
+          jq <<<"$files" -L .github/ci --raw-input --null-input --compact-output --raw-output '
+            include "ci";
+            [ inputs | select(. != "") | rtrimstr("/versions.json") ]
+            | requested(env.ONLY // "" | name_list)
+            | "strategy=\({ "fail-fast": false, matrix: { dir: . } } | tojson)",
+              "count=\(length)"
+          ' | tee -a "$GITHUB_OUTPUT"
+    outputs:
+      strategy: ${{ steps.plan.outputs.strategy }}
+      count: ${{ steps.plan.outputs.count }}
+
+  update:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    strategy: ${{ fromJson(needs.plan.outputs.strategy) }}
+    name: ${{ matrix.dir }}
+    runs-on: ubuntu-latest
+    env:
+      dir: ${{ matrix.dir }}
+    steps:
+      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+      - name: Update
+        id: update
+        run: |
+          version_components() {
+            jq -c -f .github/ci/version-components.jq "$dir/versions.json"
+          }
+          before="$(version_components)"
+          ./update.sh "$dir"
+          after="$(version_components)"
+          git add --all "$dir"
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          message="$(jq -rn "$after - $before"' | "Update " + env.dir + if length > 0 then " to " + join(", ") else "" end')"
+          git commit -m "$message"
+          git show
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - name: Build and Test
+        if: steps.update.outputs.changed
+        run: |
+          plan="$(.github/ci/plan.sh HEAD^)"
+          jq <<<"$plan" .strategy | .github/ci/run.sh
+          mkdir "$RUNNER_TEMP/update"
+          jq <<<"$plan" .identities > "$RUNNER_TEMP/update/$dir.tested.json"
+          git format-patch -1 --stdout > "$RUNNER_TEMP/update/$dir.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.update.outputs.changed
+        with:
+          name: update-${{ matrix.dir }}
+          path: ${{ runner.temp }}/update/
+          if-no-files-found: error
+
+  push:
+    needs: [ plan, update ]
+    # one failed update must not hold back the ones which passed
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    name: Push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: update-*
+          path: ${{ runner.temp }}/updates
+      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Apply and Push
+        env:
+          push: ${{ inputs.push }}
+        run: |
+          # if someone else pushes first, start over (which re-checks everything against the new tip)
+          for attempt in 1 2 3; do
+            git fetch origin "$GITHUB_REF_NAME"
+            git reset --hard FETCH_HEAD
+            .github/ci/land.sh "$RUNNER_TEMP/updates"
+            git log --stat FETCH_HEAD..HEAD
+            if [ "$push" != 'true' ] || [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
+              exit 0
+            fi
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then
+              exit 0
+            fi
+          done
+          exit 1
+      - uses: tianon/actions/checkout/cleanup@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
+        if: always()
