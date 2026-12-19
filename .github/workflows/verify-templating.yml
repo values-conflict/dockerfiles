@@ -22,7 +22,7 @@ jobs:
     name: Check For Uncommitted Changes
     runs-on: ubuntu-latest
     steps:
-      - uses: tianon/actions/checkout/composite@9cc2e55acf4cb38e1e3a5097db21a042e8455a9a # HEAD
+      - uses: tianon/actions/checkout/composite@13840c89f2e74371d53ff8773c13985d132bfa16 # HEAD
       - run: ./apply-templates.sh
       - run: git add --intent-to-add . # so that "git diff" also reports (and fails on) generated files that were never committed
       - run: git diff --exit-code
