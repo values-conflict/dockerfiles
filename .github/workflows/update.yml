@@ -12,8 +12,10 @@ on:
       push:
         description: 'push the results (otherwise, only show them)'
         type: boolean
-        default: false
-  # TODO schedule (and have scheduled runs push) once this has proven itself
+        default: true
+  schedule:
+    # every six hours, at an odd minute (the top of the hour is when scheduled runs are most delayed)
+    - cron: 17 */6 * * *
 
 defaults:
   run:
@@ -118,7 +120,8 @@ jobs:
           persist-credentials: true
       - name: Apply and Push
         env:
-          push: ${{ inputs.push }}
+          # (scheduled runs have no inputs, and always push)
+          push: ${{ github.event_name == 'schedule' || inputs.push }}
         run: |
           # if someone else pushes first, start over (which re-checks everything against the new tip)
           for attempt in 1 2 3; do
