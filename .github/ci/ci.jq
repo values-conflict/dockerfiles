@@ -99,7 +99,7 @@ def job:
 			),
 			build: (
 				[
-					"docker build",
+					"docker buildx build --progress=plain",
 					@sh "--platform \($arch.platformString)",
 					($arch.tags[] | "--tag " + @sh),
 					@sh "--file \($entry.Directory + "/" + $entry.File)",
