@@ -25,9 +25,9 @@ FROM base AS opencode
 
 # https://github.com/anomalyco/opencode/releases
 # (ignore "latest.json", "latest.yml", "latest-linux.yml", etc - they're all about the .deb files which are insane)
-ENV OPENCODE_VERSION 1.17.15
+ENV OPENCODE_VERSION 2.6.4
 # opencode-linux-x64.tar.gz
-ENV OPENCODE_SHA256 0e1353771192c7d2dc0c610d61ff70668bb8a4420dc4d9e35cfd33d7245f3e67
+ENV OPENCODE_SHA256 df2551f1e95cb7f2a2582643303693faf09d0cda16689d5f9f7b1ff380bdd170
 
 RUN set -eux; \
 	wget -O opencode.tgz "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" --progress=dot:giga; \
