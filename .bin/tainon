@@ -79,6 +79,9 @@ fi
 pid="$$"
 if [ -n "$dryRun" ]; then pid=NNN; fi
 
+# this host's own name, as the kernel has it (tainon.jq takes the first label of it for the container's hostname, so a name a tool shows can be matched to a host)
+host="$(uname -n)"
+
 # ---- facts ----
 
 base="$(_jq --null-input --compact-output --arg ref "$ref" --arg user "$user" 'include "tainon"; guarded(base_config($ref; $user))')"
@@ -187,7 +190,7 @@ if [ -s /etc/timezone ]; then hasTimezone=true; fi
 
 facts="$(
 	jq --null-input --compact-output \
-		--arg pwd "$pwdResolved" --arg pid "$pid" \
+		--arg pwd "$pwdResolved" --arg pid "$pid" --arg host "$host" \
 		--argjson uid "$uid" --argjson gid "$gid" --arg user "$user" \
 		--argjson tty "$tty" --arg tz "$tz" \
 		--argjson hasLocaltime "$hasLocaltime" --argjson hasTimezone "$hasTimezone" \
@@ -199,6 +202,7 @@ facts="$(
 				$uid,
 				$gid,
 				$pid,
+				$host,
 				$user,
 				$tty,
 				$tz,

@@ -67,11 +67,19 @@ Every file gets `$dir`, `$pwd`, `$uid`, `$gid`, and `$tool` as named arguments.
 | `.env` | passed with `--env`; `.env.USER` and `.env.HOME` are also used for passwd | yes, validated |
 | `.apt` | extra packages in the project overlay image | yes |
 | `.dockerfile` | override for the overlay Dockerfile (default: `.tainon.dockerfile` next to the `.tainon.jq`) | yes |
+| `.name` | what this project is called in image tags, container names, and hostnames, instead of a name made from its place (lowercase letters and digits with single hyphens, at most 48 characters); a directory below it with a `.tainon.jq` of its own is this name and its place below it, and a nearer `.name` replaces it | yes, validated |
 | `.tools.<name>.env` / `.apt` | per-tool values: the `env` is folded over the shared `.env` as each file is applied (so the nearest file wins, and within one file the tool-specific value wins), and the packages are installed in that tool's own final layer instead of the shared overlay | yes |
 | `.tools.<name>.image` / `.graft` | map a tool name to an image and how to graft it, winning over its labels | host-tier only |
 | `.prefix` | image prefix for the workbench and tool names (default `tainon`) | host-tier only |
 
-`.at`, `.dockerfile`, and `.home` describe a file's own directory, so they are never inherited down the chain.  `.at` defaults to the home mount (`/home/user`) for the home itself, to its place under the home for a fragment inside a home (no extra mount), and to `$dir` for the boundary directory of a worktree outside every home.  The home default stays `/home/user` whatever the username, because tools key per-project state by absolute path.
+`.at`, `.dockerfile`, `.home`, and `.name` describe a file's own directory, so each is recorded per file and its value is never copied down the chain.  A subdirectory still gets the effect, by position:
+
+- `.at`: it is inside its parent's mount, so it appears at the parent's place plus its own path (copying the value would mount it on the same destination as its parent).  An `.at` of its own is one more mount.
+- `.dockerfile`: the nearest one in the chain is the one used.
+- `.home`: outside every home, the innermost file that names one decides, and a nested one moves the boundary, so the files above it stop applying (including their `.at` and `.name`).
+- `.name`: the nearest one at or above is the start of the name, and the path below it follows (see the slug below).
+
+`.at` defaults to the home mount (`/home/user`) for the home itself, to its place under the home for a fragment inside a home (no extra mount), and to `$dir` for the boundary directory of a worktree outside every home.  The home default stays `/home/user` whatever the username, because tools key per-project state by absolute path.
 
 ### Which home
 
@@ -87,14 +95,16 @@ The agent can write every `.tainon.jq` and `.tainon.dockerfile` under any direct
 - **In-tree tier**: after each file runs, every key outside the whitelist above is reset to its value from before that file.  Per tool only `env` and `apt` are taken, so a file that deletes `.tools` cannot wipe the host tier's `image` and `graft` mappings.
 - **Environment**: in-tree files run under `env -i`, so `env` cannot copy host variables (API keys, say) into the container.
 - **Homes**: in-tree files can only name a home, never give a path, so the host-tier `.homes` map is the allowlist.  Residual risk: an agent that controls a worktree can name any other home the operator defined.
+- **Names**: an in-tree `.name` can make a project share a tag with another one, and projects with the same name share their images on purpose.  Builds always run and layers are addressed by content, so nothing stays poisoned, but a launch of the other project in the seconds between a build and its `docker run` (which is by tag) could get the wrong image.
 - **`.tainon.dockerfile`** runs only inside `docker build` with no context and no host mounts, must be relative with no `..`, and must resolve inside its own directory.
 - **Paths**: every host path that is compared (`$PWD`, the homes, the host config, `.tainon.dockerfile`) is resolved physically first, and only resolved paths are compared as strings.  A symlink out of a home therefore means "outside the home" (inside the container the link would dangle anyway).
 - **Validation** is about producing well-formed files, not about privilege, since `.tainon.dockerfile` already allows an arbitrary `RUN`.  Image references and tool names only have to be safe to splice (docker judges whether they are valid), package names and graft paths are quoted when they are used, usernames only have to fit a passwd line, and mount paths must have no commas, quotes, newlines, or `..`.
 
 ## Images tainon builds
 
-- The overlay (when the config has `.apt` or a `.tainon.dockerfile`) is `tainon:<slug>`, and the final image with the tool grafted on is `tainon:<slug>-<tool>` (or `tainon:workbench-<tool>`).  `<slug>` is the home's key plus the directory of the innermost `.tainon.jq` relative to the home mount point, with `/` as `-`, so `/foo/bar/baz/buzz` in `default` is `tainon:default-baz-buzz`.
+- The overlay (when the config has `.apt` or a `.tainon.dockerfile`) is `tainon:<slug>`, and the final image with the tool grafted on is `tainon:<slug>-<tool>` (or `tainon:workbench-<tool>`).  `<slug>` belongs to the directory of the innermost `.tainon.jq`.  If that directory or one above it (in the chain) has a `.name`, the slug is the nearest such name, then the last two directories between that one and this one: `proj` for the named directory itself, `proj-bar-baz` for `bar/baz` below it, and just the nearer name when a nearer file has its own.  Otherwise it is the last two directories of that file's directory (relative to the home mount point, or the whole path outside every home), lowercased with everything else as `-`, behind the home's key unless that is the default home: `/foo/bar/baz/buzz` in `default` is `tainon:baz-buzz`, in a home `work` it is `tainon:work-baz-buzz`, and the home's own directory is `tainon:default`.  A slug is at most 48 characters and keeps its end.
 - The container is named `tainon-<slug>-<tool>-<pid>` (the PID of the `tainon` process, which `docker run` keeps because it is exec'd, and `NNN` in a `--dry-run`) and labeled `xyz.tianon.vc.tainon.tool` and `xyz.tianon.vc.tainon.dir`, so several can run in one directory and `docker ps --filter label=...` finds them by exact directory.
+- Its hostname is that name behind the first label of the host's own (`uname -n`), as in `alpha-tainon-acme-claude-586251`, so the hostname a tool shows (Claude's web interface does) is the `docker ps` name with the host in front.  A hostname label is at most 63 characters, so the host is cut to 16 and then the slug loses its start; the tool and PID are never cut.
 - Tags are reused and builds always run: the layer cache is the staleness check.  A build prints nothing unless it fails, and then you get all of its output.  Replaced images are left dangling for the ordinary `docker image prune`.
 - The final Dockerfile is ordered for cache: packages, passwd and group (replaced wholesale from the config), `ENV`, the graft, then `ENTRYPOINT` and `CMD`, copied from the tool image.  Use `--dry-run` to see it.
 - The graft is `tar` with normalized ownership and timestamps run from a `RUN --mount=type=bind,from=<tool image>` step, so the layer is the same bytes whatever the target.

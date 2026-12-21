@@ -78,10 +78,66 @@ def re_graft:
 	"^/[^\\n\\r]+$"
 ;
 
+# what a name is made of, because the same text ends up in an image tag, a container name, and a hostname, and a hostname is the strictest of them (lowercase letters, digits, and single hyphens)
 def slug_part:
-	gsub("/"; "-")
-	| gsub("[^0-9a-zA-Z_.-]"; "_")
-	| sub("^[-.]+"; "")
+	ascii_downcase
+	| gsub("[^0-9a-z]+"; "-")
+	| gsub("^-+|-+$"; "")
+;
+
+# what an explicit .name has to look like (slug_part leaves exactly this alone), and the longest slug there is
+def re_name:
+	"^[0-9a-z]+(-[0-9a-z]+)*$"
+;
+
+def slug_max:
+	48
+;
+
+# how many trailing directories name a project that has no .name (a place like /mnt/data/org/acme/web is "acme-web")
+def slug_tail:
+	2
+;
+
+# a .name has to be this (a refused name is better than a fixed one, since the file is the one that has to change)
+def check_name($dir):
+	must(test(re_name); "'\($dir)/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \(tojson))")
+	| must(length <= slug_max; "'\($dir)/.tainon.jq': .name may be at most \(slug_max) characters (got \(length))")
+;
+
+# the last few directories of a path ("/" between them), as one name
+def slug_path:
+	split("/")
+	| map(slug_part | select(. != ""))
+	| .[-slug_tail:]
+	| join("-")
+;
+
+# the slug names a project: it is the whole of an image tag, most of a container name, and most of a hostname
+# a .name renames its own directory, so a project that has one (in its own file or the nearest one above it) is that name and then the last few directories below the directory that has it ($sub, with "/" between them, and nothing for that directory itself)
+# otherwise it is the home's key and then the last few directories of the project's place in that home ($rel), and the home's key is left out for the default home since it says nothing there, unless that leaves nothing (the project is the home itself)
+# a long one keeps its end, because the last directory is the one that says the most
+def make_slug($name; $sub; $home; $defaultHome; $rel; $dir):
+	(
+		if $name != null then
+			[ $name, ($sub | slug_path) ]
+			| map(select(. != ""))
+			| join("-")
+		else
+			($rel | slug_path) as $path
+			| ($home | slug_part) as $key
+			| if $path == "" then
+				$key
+			elif $home == $defaultHome then
+				$path
+			else
+				"\($key)-\($path)"
+			end
+		end
+	)
+	| .[-slug_max:]
+	| gsub("^-+"; "")
+	| must(. != ""; "cannot make a name for '\($dir)' (set .name in '\($dir)/.tainon.jq')")
 ;
 
 # ---- command line ----
@@ -117,7 +173,7 @@ def base_config($ref; $user):
 
 # keys an in-tree (agent-writable) file may influence, and everything else is reset to its value from before the stage (a set, so the order does not matter, and it is alphabetical)
 def intree_keys:
-	[ "apt", "at", "dockerfile", "env", "home", "tools" ]
+	[ "apt", "at", "dockerfile", "env", "home", "name", "tools" ]
 ;
 
 # only the named keys of an object
@@ -164,10 +220,10 @@ def fold_tool($keys):
 	| del(.tools)
 ;
 
-# the host tier is trusted and may set anything, except that .at, .dockerfile, and .recs only mean something for an in-tree file, and its .home is the default for a directory that names none
+# the host tier is trusted and may set anything, except that .at, .dockerfile, .name, and .recs only mean something for an in-tree file, and its .home is the default for a directory that names none
 def host_stage($file):
 	must(type == "object"; "'\($file)' must produce an object (got \(type))")
-	| del(.at, .dockerfile)
+	| del(.at, .dockerfile, .name)
 	| .recs = []
 	| .defaultHome = (.home // null)
 	| del(.home)
@@ -183,8 +239,8 @@ def homes_list:
 	| $name, (.value | must(type == "string"; ".homes.\($name) must be a path"))
 ;
 
-# `.` is a file's output and $before is the config it was given (flat for the tool, and without .at, .dockerfile, and .home)
-# .at, .dockerfile, and .home describe the file's own directory, so they are recorded per file and never inherited (and a .home that differs from the one the directory resolved to is refused later, by plan)
+# `.` is a file's output and $before is the config it was given (flat for the tool, and without .at, .dockerfile, .home, and .name)
+# .at, .dockerfile, .home, and .name describe the file's own directory, so they are recorded per file and their values are never copied down (a subdirectory gets their effect by position, from the records, in discover and plan; a .home that differs from the one the directory resolved to is refused later, by plan, and so is a bad .name)
 def stage($before; $dir; $hasDockerfile):
 	must(type == "object"; "'\($dir)/.tainon.jq' must produce an object (got \(type))")
 	| guard($before)
@@ -200,12 +256,16 @@ def stage($before; $dir; $hasDockerfile):
 			.home // null
 			| must(. == null or type == "string"; "'\($dir)/.tainon.jq': .home must be a string")
 		),
+		name: (
+			.name // null
+			| must(. == null or type == "string"; "'\($dir)/.tainon.jq': .name must be a string")
+		),
 	} as $rec
-	| del(.at, .dockerfile, .home)
+	| del(.at, .dockerfile, .home, .name)
 	| .recs = (
 		$before.recs
 		+ (
-			if $rec.at != null or $rec.dockerfile != null or $rec.home != null then
+			if $rec.at != null or $rec.dockerfile != null or $rec.home != null or $rec.name != null then
 				[ $rec ]
 			else
 				[]
@@ -295,7 +355,7 @@ def discover($f):
 # ---- the plan ----
 #
 # `.` is the config after the whole chain ran, $d comes from discover, and $f holds the facts Bash gathered
-# $f has pwd, uid, gid, pid, user, tty, tz, hasLocaltime, hasTimezone, and hostConfigDirs
+# $f has pwd, uid, gid, pid, host, user, tty, tz, hasLocaltime, hasTimezone, and hostConfigDirs
 
 def norm_at($at; $homeAt; $dir):
 	$at
@@ -489,10 +549,17 @@ def plan($d; $f):
 	) as $innerMount
 	| path_join($innerMount.dst; rel_to($innerMount.src; $inner)) as $location
 	| (rel_to($homeAt; $location) // $location[1:]) as $slugRel
-	| (
-		($d.name | slug_part)
-		+ (if $slugRel == "" then "" else "-" + ($slugRel | slug_part) end)
-		| .[0:100]
+	# a .name renames its own directory, and what is below it by position: the nearest one at or above the project is the base, and the directories between them follow it
+	# (every .name in the chain is checked, so a bad one cannot hide behind a nearer one, and only a directory that is really above the project counts, which leaves out the home's own file for a worktree outside the home)
+	| ($recs | map(select(.name != null) | . as $r | $r.name | check_name($r.dir))) as $namesChecked
+	| ($recs | map(select(.name != null and under(.dir; $inner))) | last) as $base
+	| make_slug(
+		$base.name;
+		(if $base == null then "" else (rel_to($base.dir; $inner) // "") end);
+		$d.name;
+		$f.defaultHome;
+		$slugRel;
+		$inner
 	) as $slug
 	| (($apt | length) > 0 or $dockerfile != null) as $overlay
 	| {
@@ -775,6 +842,36 @@ def final_dockerfile($plan; $spec; $toolInspect; $targetInspect; $target):
 
 # ---- docker run ----
 
+# the container is named for what it runs and where, and the PID of this process (which "docker run" keeps) makes it unique, so several can run in one directory
+def run_name($plan; $f):
+	"tainon-\($plan.slug)-\($plan.tool | slug_part)-\($f.pid)"
+;
+
+# the hostname is the container's name behind the host's own (the first label of it), so a name a tool shows (Claude's web interface shows the hostname) is matched to "docker ps" by eye, and it reads as a machine of the host's: alpha-tainon-acme-claude-586251
+# a hostname label is 63 characters at most, so the host is cut to 16 first and then the slug loses its start (the end of a slug says the most), and the tool and PID are never cut
+def run_hostname($plan; $f):
+	(($f.host // "") | (split(".")[0] // "") | slug_part | .[0:16] | gsub("-+$"; "")) as $host
+	| "-\($plan.tool | slug_part)-\($f.pid)" as $tail
+	| (
+		[
+			63 - ($host | length) - (if $host == "" then 0 else 1 end) - ("tainon-" | length) - ($tail | length),
+			0
+		]
+		| max
+	) as $room
+	| (
+		$plan.slug
+		| if length > $room then .[length - $room:] else . end
+		| gsub("^-+"; "")
+	) as $slug
+	| (
+		(if $host == "" then "" else "\($host)-" end)
+		+ "tainon-\($slug)\($tail)"
+	)
+	| .[0:63]
+	| gsub("-+$"; "")
+;
+
 def run_argv($plan; $f; $image):
 	[
 		"run",
@@ -782,7 +879,8 @@ def run_argv($plan; $f; $image):
 		"--interactive",
 		"--init",
 		"--security-opt", "no-new-privileges",
-		"--name", "tainon-\($plan.slug | slug_part)-\($plan.tool | slug_part)-\($f.pid)",
+		"--name", run_name($plan; $f),
+		"--hostname", run_hostname($plan; $f),
 		"--label", "xyz.tianon.vc.tainon.tool=\($plan.tool)",
 		"--label", "xyz.tianon.vc.tainon.dir=\($f.pwd)",
 		empty

@@ -52,7 +52,7 @@ null
 {"tool":"claude","env":{"A":"tool","B":"1"},"toolApt":["ripgrep"]}
 
 # the host tier may also set an image and how to graft it, and its .home becomes the default home
-include "tainon"; {tool: "claude", home: "default", at: "x", recs: [1], tools: {claude: {image: "mine/claude", graft: ["/opt/x"], env: {A: "1"}}}} | host_stage("/cfg/config.jq")
+include "tainon"; {tool: "claude", home: "default", at: "x", name: "n", recs: [1], tools: {claude: {image: "mine/claude", graft: ["/opt/x"], env: {A: "1"}}}} | host_stage("/cfg/config.jq")
 null
 {"tool":"claude","recs":[],"defaultHome":"default","env":{"A":"1"},"image":"mine/claude","graft":["/opt/x"]}
 
@@ -61,14 +61,19 @@ include "tainon"; {tool: "claude", image: "mine/claude", graft: ["/opt/x"], env:
 null
 [{"image":"mine/claude","graft":["/opt/x"]},{"image":"mine/claude","graft":["/opt/x"]}]
 
-# .at, .dockerfile, and .home belong to the file's own directory: recorded, then cleared so they are never inherited
+# .at, .dockerfile, .home, and .name belong to the file's own directory: recorded, then cleared so their values are never copied down (a subdirectory gets their effect by position, which plan works out from the records)
 include "tainon"; ({env: {}, at: "vc/x"} | stage({tool: "claude", env: {}, recs: []}; "/h/vc"; false))
 null
-{"tool":"claude","env":{},"recs":[{"dir":"/h/vc","at":"vc/x","dockerfile":null,"home":null}]}
+{"tool":"claude","env":{},"recs":[{"dir":"/h/vc","at":"vc/x","dockerfile":null,"home":null,"name":null}]}
+
+# a .name survives the trust boundary (it is in the keys a file may set), is recorded for its own directory, and is not left behind for the next file to inherit
+include "tainon"; ({env: {}, name: "acme"} | stage({tool: "claude", env: {}, recs: []}; "/h/vc"; false))
+null
+{"tool":"claude","env":{},"recs":[{"dir":"/h/vc","at":null,"dockerfile":null,"home":null,"name":"acme"}]}
 
 include "tainon"; ({env: {}} | stage({tool: "claude", env: {}, recs: []}; "/h"; true))
 null
-{"tool":"claude","env":{},"recs":[{"dir":"/h","at":null,"dockerfile":".tainon.dockerfile","home":null}]}
+{"tool":"claude","env":{},"recs":[{"dir":"/h","at":null,"dockerfile":".tainon.dockerfile","home":null,"name":null}]}
 
 include "tainon"; ({env: {}} | stage({tool: "claude", env: {}, recs: []}; "/h"; false))
 null
@@ -76,16 +81,16 @@ null
 
 include "tainon"; ({env: {}, dockerfile: "other.dockerfile"} | stage({tool: "claude", env: {}, recs: []}; "/h"; true))
 null
-{"tool":"claude","env":{},"recs":[{"dir":"/h","at":null,"dockerfile":"other.dockerfile","home":null}]}
+{"tool":"claude","env":{},"recs":[{"dir":"/h","at":null,"dockerfile":"other.dockerfile","home":null,"name":null}]}
 
 include "tainon"; ({env: {}, home: "work"} | stage({tool: "claude", env: {}, recs: []}; "/h/x"; false))
 null
-{"tool":"claude","env":{},"recs":[{"dir":"/h/x","at":null,"dockerfile":null,"home":"work"}]}
+{"tool":"claude","env":{},"recs":[{"dir":"/h/x","at":null,"dockerfile":null,"home":"work","name":null}]}
 
 # bad output from a file is an error that names the file, never silently ignored
-include "tainon"; {tool: "claude", env: {}, recs: []} as $before | [({env: {}, home: 3}, {env: {}, tools: "junk"}, {env: {}, tools: {claude: "junk"}}, {env: "junk", tools: {claude: {env: {A: "1"}}}}, "not an object") | try stage($before; "/h/x"; false) catch .]
+include "tainon"; {tool: "claude", env: {}, recs: []} as $before | [({env: {}, home: 3}, {env: {}, name: 3}, {env: {}, tools: "junk"}, {env: {}, tools: {claude: "junk"}}, {env: "junk", tools: {claude: {env: {A: "1"}}}}, "not an object") | try stage($before; "/h/x"; false) catch .]
 null
-["'/h/x/.tainon.jq': .home must be a string","'/h/x/.tainon.jq': .tools must be an object","'/h/x/.tainon.jq': .tools.claude must be an object","'/h/x/.tainon.jq': .env must be an object","'/h/x/.tainon.jq' must produce an object (got string)"]
+["'/h/x/.tainon.jq': .home must be a string","'/h/x/.tainon.jq': .name must be a string","'/h/x/.tainon.jq': .tools must be an object","'/h/x/.tainon.jq': .tools.claude must be an object","'/h/x/.tainon.jq': .env must be an object","'/h/x/.tainon.jq' must produce an object (got string)"]
 
 # a file's tool-specific settings land on the top level, after the file's own (so the nearest file still wins over an outer file's)
 include "tainon"; ({env: {A: "file"}, tools: {claude: {env: {A: "tool", B: "2"}, apt: ["rg"]}}} | stage({tool: "claude", env: {A: "outer"}, toolApt: ["jq"], recs: []}; "/h"; false))
@@ -175,10 +180,82 @@ include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null
 {"pwd":"/h/vc/plain","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/h/vc/plain","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
 {"mounts":[["/h","/home/user"],["/h/vc/plain","/home/user/mnt/plain"]],"workdir":"/home/user/mnt/plain"}
 
-# the tag is the home's name plus the project's place in it
+# the tag is the project's place in its home (the last two directories), and the default home's name says nothing so it is left out
 include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | [.overlay, .overlayTag, .finalTag]
 {"pwd":"/foo/bar/baz/buzz","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz/buzz","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
-[true,"tainon:default-baz-buzz","tainon:default-baz-buzz-claude"]
+[true,"tainon:baz-buzz","tainon:baz-buzz-claude"]
+
+# any other home keeps its name in front
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | .overlayTag
+{"pwd":"/foo/bar/baz/buzz","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz/buzz","home":null}],"defaultHome":"main","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"tainon:default-baz-buzz"
+
+# a worktree outside every home is named by the end of its own path, not all of it
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | .overlayTag
+{"pwd":"/mnt/data/org/acme/web/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/mnt/data/org/acme/web","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"tainon:acme-web"
+
+# a .name in the innermost file is the slug, whatever the place is
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: [{dir: "/mnt/data/org/acme/web", at: null, dockerfile: null, home: null, name: "acme"}]} | plan($d; $f) | [.slug, .overlayTag, .finalTag]
+{"pwd":"/mnt/data/org/acme/web/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/mnt/data/org/acme/web","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["acme","tainon:acme","tainon:acme-claude"]
+
+# a .name renames its own directory and what is below it by position: a project with a file of its own below a named directory is that name and its place below it
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/foo/bar/baz", at: null, dockerfile: null, home: null, name: "outer"}]} | plan($d; $f) | .slug
+{"pwd":"/foo/bar/baz/buzz","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz/buzz","home":null},{"dir":"/foo/bar/baz","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"outer-buzz"
+
+# the nearest .name is the base, so a nested name replaces the outer one (and the path below the outer one is not repeated)
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/foo/bar/baz", at: null, dockerfile: null, home: null, name: "outer"}, {dir: "/foo/bar/baz/buzz", at: null, dockerfile: null, home: null, name: "mine"}]} | plan($d; $f) | .slug
+{"pwd":"/foo/bar/baz/buzz","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz/buzz","home":null},{"dir":"/foo/bar/baz","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"mine"
+
+# every .name in the chain is checked, even one a nearer name hides, and the error names the file
+include "tainon"; . as $f | discover($f) as $d | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/foo/bar/baz", at: null, dockerfile: null, home: null, name: "Bad"}, {dir: "/foo/bar/baz/buzz", at: null, dockerfile: null, home: null, name: "mine"}]} | plan($d; $f) | .slug) catch .
+{"pwd":"/foo/bar/baz/buzz","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz/buzz","home":null},{"dir":"/foo/bar/baz","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"'/foo/bar/baz/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"Bad\")"
+
+# the home's own file names the home's directory, which is not above a worktree outside the home, so its .name does not name the worktree
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/h", at: null, dockerfile: null, home: null, name: "mainhome"}]} | plan($d; $f) | .slug
+{"pwd":"/w/foo/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+"w-foo"
+
+# the slug rules by themselves: the default home is left out unless nothing else is left, every other character is a hyphen, and a name is held to the same alphabet
+include "tainon"; [make_slug(null; ""; "main"; "main"; "mnt/data/org/acme/web"; "/d"), make_slug(null; ""; "main"; "main"; "home/alice/src/git/widgets/gadget"; "/d"), make_slug(null; ""; "main"; "main"; "llama-tune"; "/d"), make_slug(null; ""; "main"; "main"; "go/rsyncfs"; "/d"), make_slug(null; ""; "main"; "main"; ""; "/d"), make_slug(null; ""; "work"; "main"; "vc/app"; "/d"), make_slug(null; ""; "work"; null; "vc/app"; "/d"), make_slug(null; ""; "work"; "main"; ""; "/d"), make_slug("acme"; ""; "main"; "main"; "mnt/x/y"; "/d"), make_slug(null; ""; "Work_Home"; "x"; "My Proj/Sub.Dir_X"; "/d")]
+null
+["acme-web","widgets-gadget","llama-tune","go-rsyncfs","main","work-vc-app","work-vc-app","work","acme","work-home-my-proj-sub-dir-x"]
+
+# a name is the whole slug for its own directory, and below it the last two directories follow (the home and the place are not used at all)
+include "tainon"; [make_slug("proj"; ""; "h"; "h"; "x"; "/d"), make_slug("proj"; "bar"; "h"; "h"; "x"; "/d"), make_slug("proj"; "bar/baz/qux"; "h"; "h"; "x"; "/d"), make_slug("proj"; "Bar_X"; "work"; "h"; "x"; "/d")]
+null
+["proj","proj-bar","proj-baz-qux","proj-bar-x"]
+
+# a long slug keeps its end and never starts with a hyphen
+include "tainon"; make_slug(null; ""; "h"; "h"; ("a" * 60) + "/zzzzz"; "/d") | [length, .[0:1], .[-6:]]
+null
+[48,"a","-zzzzz"]
+
+include "tainon"; make_slug(null; ""; "h"; "h"; "a/" + ("z" * 47); "/d") | [length, .[0:1]]
+null
+[47,"z"]
+
+include "tainon"; make_slug(("n" * 40); "aaaa/bbbb"; "h"; "h"; "x"; "/d") | [length, .[0:1], .[-10:]]
+null
+[48,"n","-aaaa-bbbb"]
+
+# a .name is held to the same alphabet as a slug, and a bad one is refused with the file that has it
+include "tainon"; ["ok", "a-b-1", "x", ("a" * 48)] | map(check_name("/d"))
+null
+["ok","a-b-1","x","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+
+include "tainon"; ["Bad", "a_b", "-a", "a--b", "a/b", "", ("a" * 49)] | map(. as $n | try check_name("/d") catch .)
+null
+["'/d/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"Bad\")","'/d/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"a_b\")","'/d/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"-a\")","'/d/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"a--b\")","'/d/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"a/b\")","'/d/.tainon.jq': .name must be lowercase letters and digits with single hyphens between them (got \"\")","'/d/.tainon.jq': .name may be at most 48 characters (got 49)"]
+
+# a place that makes no name asks for one
+include "tainon"; try make_slug(null; ""; "___"; "x"; ""; "/d") catch .
+null
+"cannot make a name for '/d' (set .name in '/d/.tainon.jq')"
 
 include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | .overlayTag
 {"pwd":"/foo/bar","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
@@ -306,8 +383,27 @@ null
 # ---- docker run ----
 
 include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img")
-[{"tool":"claude","slug":"default-x","mounts":[{"src":"/h","dst":"/home/user"}],"env":{"USER":"u","HOME":"/home/user"},"workdir":"/home/user"},{"pwd":"/h/x","pid":"NNN","tty":true,"tz":"UTC","hasLocaltime":true,"hasTimezone":false,"uid":1,"gid":2}]
-["run","--rm","--interactive","--init","--security-opt","no-new-privileges","--name","tainon-default-x-claude-NNN","--label","xyz.tianon.vc.tainon.tool=claude","--label","xyz.tianon.vc.tainon.dir=/h/x","--tty","--env","TERM","--env","COLORTERM=truecolor","--env","TZ=UTC","--mount","type=bind,src=/etc/localtime,dst=/etc/localtime,ro","--user","1:2","--mount","type=bind,src=/h,dst=/home/user","--env","USER=u","--env","HOME=/home/user","--workdir","/home/user","img"]
+[{"tool":"claude","slug":"default-x","mounts":[{"src":"/h","dst":"/home/user"}],"env":{"USER":"u","HOME":"/home/user"},"workdir":"/home/user"},{"pwd":"/h/x","pid":"NNN","host":"Alpha.example.org","tty":true,"tz":"UTC","hasLocaltime":true,"hasTimezone":false,"uid":1,"gid":2}]
+["run","--rm","--interactive","--init","--security-opt","no-new-privileges","--name","tainon-default-x-claude-NNN","--hostname","alpha-tainon-default-x-claude-NNN","--label","xyz.tianon.vc.tainon.tool=claude","--label","xyz.tianon.vc.tainon.dir=/h/x","--tty","--env","TERM","--env","COLORTERM=truecolor","--env","TZ=UTC","--mount","type=bind,src=/etc/localtime,dst=/etc/localtime,ro","--user","1:2","--mount","type=bind,src=/h,dst=/home/user","--env","USER=u","--env","HOME=/home/user","--workdir","/home/user","img"]
+
+# the container's name is the slug, the tool, and the PID, and its hostname is that behind the host's first label (as a hostname, so lowercase letters, digits, and hyphens)
+include "tainon"; [run_name({tool: "claude", slug: "widgets-gadget"}; {pid: "3029386"}), run_name({tool: "llama.cpp", slug: "acme"}; {pid: "NNN"})]
+null
+["tainon-widgets-gadget-claude-3029386","tainon-acme-llama-cpp-NNN"]
+
+include "tainon"; [run_hostname({tool: "claude", slug: "acme"}; {host: "Alpha.example.org", pid: "586251"}), run_hostname({tool: "claude", slug: "acme"}; {host: "My_Host", pid: "586251"}), run_hostname({tool: "llama.cpp", slug: "acme"}; {host: "alpha", pid: "1"}), run_hostname({tool: "claude", slug: "acme"}; {pid: "586251"}), run_hostname({tool: "claude", slug: "acme"}; {host: "", pid: "586251"})]
+null
+["alpha-tainon-acme-claude-586251","my-host-tainon-acme-claude-586251","alpha-tainon-acme-llama-cpp-1","tainon-acme-claude-586251","tainon-acme-claude-586251"]
+
+# a hostname is 63 characters at most: the host is cut to 16, then the slug loses its start, and the tool and PID stay
+include "tainon"; run_hostname({tool: "claude", slug: (("s" * 30) + "-end")}; {host: "a-very-long-hostname-that-goes-on", pid: "3029386"}) | [., length]
+null
+["a-very-long-host-tainon-ssssssssssssssssssss-end-claude-3029386",63]
+
+# a host that is cut where a hyphen was does not leave it dangling, and a hostile tool name cannot push the end past 63 (it just loses its tail)
+include "tainon"; [run_hostname({tool: "claude", slug: "x"}; {host: "abcdefghijklmno-pqrstuvwxyz", pid: "1"}), (run_hostname({tool: ("t" * 80), slug: "x"}; {host: "alpha", pid: "1"}) | length)]
+null
+["abcdefghijklmno-tainon-x-claude-1",63]
 
 include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img") | index("--tty")
 [{"tool":"claude","slug":"s","mounts":[],"env":{},"workdir":"/"},{"pwd":"/h","pid":"NNN","tty":false,"tz":"","hasLocaltime":false,"hasTimezone":false,"uid":1,"gid":2}]
