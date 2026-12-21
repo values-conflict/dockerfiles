@@ -18,7 +18,7 @@ $ tainon [--pull=always|missing|never] [--dry-run] <tool|image> [args]
 
 ## Images
 
-- **workbench**: `tainon/workbench`, Debian plus git, jq, curl, a C toolchain, and Go in `/opt/go` (see `workbench/Dockerfile`).
+- **workbench**: `tainon/workbench`, the common base environment (see [`workbench/Dockerfile`](../workbench/Dockerfile)).
 - **tool image**: self-contained and runnable on its own, with its own `ENTRYPOINT` and `CMD`.  It says how to graft itself into another image with labels:
 
 | label | value | meaning |
