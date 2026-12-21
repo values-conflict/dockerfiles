@@ -2,10 +2,12 @@
 	"version": "0.57.0",
 	"arches": {
 		"amd64": {
+			"dpkgArch": "amd64",
 			"size": 138441082,
 			"sha256": "115ff8ba8d12d5fab74e82191ca21219acb34f203674c11f6eef71ed745c6089"
 		},
-		"arm64": {
+		"arm64v8": {
+			"dpkgArch": "arm64",
 			"size": 150229613,
 			"sha256": "1de54a3b0beb65ab00305b995ac11255e50f9b761a23ee542f18e97319575e1c"
 		}

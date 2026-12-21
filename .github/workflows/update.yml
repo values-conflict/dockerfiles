@@ -78,6 +78,13 @@ jobs:
           before="$(version_components)"
           ./update.sh "$dir"
           after="$(version_components)"
+          # only automatic updates are held to this: a deliberate downgrade is still possible by hand
+          downgrades="$(jq --null-input --raw-output -L .lib --argjson before "$before" --argjson after "$after" 'include "version"; version_downgrades($before; $after)[]')"
+          if [ -n "$downgrades" ]; then
+            echo >&2 "error: refusing to downgrade $dir:"
+            echo >&2 "$downgrades"
+            exit 1
+          fi
           git add --all "$dir"
           if git diff --cached --quiet; then
             exit 0

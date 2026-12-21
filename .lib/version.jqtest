@@ -1,0 +1,55 @@
+# run with: jq -L .lib --run-tests .lib/version.jqtest
+
+# release numbers compare numerically, not lexically
+include "version"; ["2.6.10","2.6.9","2.6.1"] | sort_by(version_key)
+null
+["2.6.1","2.6.9","2.6.10"]
+
+# pre-releases sort before the release they lead up to, and numerically among themselves
+include "version"; ["2.6.7","2.6.7rc10","2.6.7-rc1","2.6.7rc2","2.6.7~beta","2.6.6"] | sort_by(version_key)
+null
+["2.6.6","2.6.7~beta","2.6.7-rc1","2.6.7rc2","2.6.7rc10","2.6.7"]
+
+# post-releases sort after the release
+include "version"; ["2.6.8","2.6.7-p1","2.6.7"] | sort_by(version_key)
+null
+["2.6.7","2.6.7-p1","2.6.8"]
+
+# a leading "v" is ignored
+include "version"; ("v1.2.3" | version_key) == ("1.2.3" | version_key)
+null
+true
+
+# trailing zeros are ignored
+include "version"; ("1.2" | version_key) == ("1.2.0" | version_key), ("1" | version_key) == ("1.0.0" | version_key), ("1.0.1" | version_key) > ("1.0" | version_key)
+null
+true
+true
+true
+
+# pre-release detection
+include "version"; ["1.2.3","1.2.3-rc1","1.2.3rc4","1.2.3-beta","1.2.3-p1"] | map(version_is_prerelease)
+null
+[false,true,true,true,false]
+
+# garbage is an error, not a silent mis-sort
+include "version"; try ("latest" | version_key) catch "error"
+null
+"error"
+
+# an older version is a downgrade, a newer or equal one is not
+include "version"; version_downgrades(["1.2.3","go 1.21"]; ["1.2.2","go 1.22"])
+null
+["1.2.3 -> 1.2.2"]
+
+# components are matched by name, and new or incomparable ones are ignored
+include "version"; version_downgrades(["1.2.3","a 1.0","c 1700000000"]; ["1.2.3","a 0.9","b 0.1","c abcdef0"])
+null
+["a 1.0 -> 0.9"]
+
+# a release replacing its own pre-release is not a downgrade, but the reverse is
+include "version"; version_downgrades(["1.2.3-rc1"]; ["1.2.3"]), version_downgrades(["1.2.3"]; ["1.2.4-rc1"]), version_downgrades(["1.2.3"]; ["1.2.3-rc2"])
+null
+[]
+[]
+["1.2.3 -> 1.2.3-rc2"]

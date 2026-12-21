@@ -37,7 +37,7 @@ RUN set -eux; \
 		| to_entries[]
 		| (
 -}}
-		{{ .key | @sh }}) \
+		{{ .value.dpkgArch | @sh }}) \
 			size={{ .value.size | tostring | @sh }}; \
 			sha256={{ .value.sha256 | @sh }}; \
 			;; \
