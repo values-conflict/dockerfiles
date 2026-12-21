@@ -1,0 +1,59 @@
+FROM debian:trixie-slim
+
+RUN set -eux; \
+	apt-get install --update -y --no-install-recommends \
+		bzip2 \
+		ca-certificates \
+		curl \
+		file \
+		gawk \
+		git \
+		jq \
+		wget \
+		xxd \
+		\
+# C deps
+		autoconf automake libtool \
+		g++ \
+		gcc \
+		libc6-dev \
+		make \
+		pkg-config \
+		\
+		libseccomp-dev \
+	; \
+	apt-get dist-clean
+
+# relocating Go is fine (it finds GOROOT relative to its own binary), so it lives in /opt like any other add-on package
+COPY --from=golang /usr/local/go /opt/go
+ENV PATH /opt/go/bin:$PATH
+RUN go version
+
+# https://github.com/01mf02/jaq/releases
+ENV JAQ_VERSION {{ .jaq.version }}
+
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	case "$arch" in \
+{{
+	[
+		.jaq.arches
+		| to_entries[]
+		| (
+-}}
+		{{ .value.dpkgArch | @sh }}) \
+			target={{ .value.target | @sh }}; \
+			sha256={{ .value.sha256 | @sh }}; \
+			;; \
+{{
+		)
+	]
+	| add
+-}}
+		*) echo >&2 "error: unsupported architecture: $arch"; exit 1 ;; \
+	esac; \
+	\
+	wget -O /usr/local/bin/jaq "https://github.com/01mf02/jaq/releases/download/v${JAQ_VERSION}/jaq-$target"; \
+	echo "$sha256 */usr/local/bin/jaq" | sha256sum --strict --check -; \
+	chmod +x /usr/local/bin/jaq; \
+	jaq --version

@@ -1,0 +1,17 @@
+{
+	"jaq": {
+		"version": "3.2.0",
+		"arches": {
+			"amd64": {
+				"dpkgArch": "amd64",
+				"target": "x86_64-unknown-linux-gnu",
+				"sha256": "6582748a780154f2db96856bf97a075bb38357769d3462c8ab8dfc514cb415e0"
+			},
+			"arm64v8": {
+				"dpkgArch": "arm64",
+				"target": "aarch64-unknown-linux-gnu",
+				"sha256": "9c2d8d8958413f4c8a6e13bcecf9ed70c719f6ba22deb36f1960ed5b8b999e60"
+			}
+		}
+	}
+}

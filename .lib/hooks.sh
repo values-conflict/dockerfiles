@@ -4,6 +4,8 @@ set -Eeuo pipefail
 # without this, "set -e" is switched off inside "$(...)", so "x="$(failing | thing)"" inside a function called that way would carry on
 shopt -s inherit_errexit
 
+source "$(dirname "$(readlink -ve "$BASH_SOURCE")")/github.sh"
+
 # usage:
 #   candidates="$(git_tag_candidates "$tags" series=0.13)"   # newest first, see "git.sh"
 #   hook_something() { ...; }                                   # reads "$tag" "$version" "$commit", returns non-zero to reject
@@ -77,6 +79,13 @@ release_text() {
 	body="$(wget -qO- "$repo/releases/download/$tag/$asset")" || rc="$?"
 	_release_status "$rc" "$asset" || return 1
 	printf -v "$2" '%s' "$body"
+}
+
+# usage: release_api release || return 1
+# puts the GitHub API's JSON for the release of "$tag" (see "github_api") in the variable named by the first argument
+# (for the "digest" GitHub records for every asset, when upstream publishes no checksums of its own)
+release_api() {
+	github_api "repos/${repo#https://github.com/}/releases/tags/$tag" "$1"
 }
 
 # usage:

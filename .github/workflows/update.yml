@@ -71,6 +71,9 @@ jobs:
       - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
       - name: Update
         id: update
+        env:
+          # (for the updaters which need the GitHub API, which is rate limited much harder without a token; read-only, per "permissions")
+          GH_TOKEN: ${{ github.token }}
         run: |
           version_components() {
             jq -c -f .github/ci/version-components.jq "$dir/versions.json"
