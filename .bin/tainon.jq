@@ -173,7 +173,7 @@ def base_config($ref; $user):
 
 # keys an in-tree (agent-writable) file may influence, and everything else is reset to its value from before the stage (a set, so the order does not matter, and it is alphabetical)
 def intree_keys:
-	[ "apt", "at", "dockerfile", "env", "home", "name", "tools" ]
+	[ "apt", "at", "dockerfile", "env", "home", "mount", "name", "tools" ]
 ;
 
 # only the named keys of an object
@@ -220,6 +220,36 @@ def fold_tool($keys):
 	| del(.tools)
 ;
 
+# a place in the container that a file wrote down, recorded with the directory it was written for
+def is_place:
+	type == "object"
+	and keys == [ "dir", "path" ]
+	and (.path | type == "string")
+	and (.dir == null or (.dir | type == "string"))
+;
+
+# a relative place in .mount is relative to what wrote it (the directory of the file, so "./library" in music/.tainon.jq is music/library, as .dockerfile is), and .mount is merged down the chain, so each relative string is recorded here as { dir, path } with its writer's directory (null for the host tier, whose relative places are under the home mount point), and plan works out where that directory is in the container
+# an object is only kept when it is exactly what the file was given ($given is the .mount it started with), so a file cannot make up another directory to be relative to
+def mark_places($dir; $given):
+	if (.mount | type) != "object" then
+		.
+	else
+		(if ($given | type) == "object" then $given else {} end) as $was
+		| .mount |= with_entries(
+			.key as $name
+			| .value |= (
+				if type == "string" and (startswith("/") | not) then
+					{ $dir, path: . }
+				elif type == "object" then
+					must(. == $was[$name]; ".mount.\($name) must be true, false, or a path in the container")
+				else
+					.
+				end
+			)
+		)
+	end
+;
+
 # the host tier is trusted and may set anything, except that .at, .dockerfile, .name, and .recs only mean something for an in-tree file, and its .home is the default for a directory that names none
 def host_stage($file):
 	must(type == "object"; "'\($file)' must produce an object (got \(type))")
@@ -227,6 +257,7 @@ def host_stage($file):
 	| .recs = []
 	| .defaultHome = (.home // null)
 	| del(.home)
+	| try mark_places(null; {}) catch error("'\($file)': \(.)")
 	| fold_tool([ "env", "apt", "image", "graft" ])
 ;
 
@@ -245,6 +276,7 @@ def stage($before; $dir; $hasDockerfile):
 	must(type == "object"; "'\($dir)/.tainon.jq' must produce an object (got \(type))")
 	| guard($before)
 	| try fold_tool([ "env", "apt" ]) catch error("'\($dir)/.tainon.jq': \(.)")
+	| try mark_places($dir; $before.mount) catch error("'\($dir)/.tainon.jq': \(.)")
 	| {
 		$dir,
 		at: (.at // null),
@@ -357,18 +389,75 @@ def discover($f):
 # `.` is the config after the whole chain ran, $d comes from discover, and $f holds the facts Bash gathered
 # $f has pwd, uid, gid, pid, host, user, tty, tz, hasLocaltime, hasTimezone, and hostConfigDirs
 
-def norm_at($at; $homeAt; $dir):
-	$at
-	| must(type == "string"; "'\($dir)/.tainon.jq': .at must be a string")
-	| must(test("^[^,\"\\n\\r]+$"); "'\($dir)/.tainon.jq': .at contains a character that cannot go in a mount")
-	| must((split("/") | index("..")) == null; "'\($dir)/.tainon.jq': .at may not contain ..")
-	| if startswith("/") then . else path_join($homeAt; .) end
-	| if length > 1 then sub("/+$"; "") else . end
+# a place in the container: relative is under $base (the home mount point, or the place of a file's directory), and $what says whose value this is (for the error)
+# the result is canonical (no "." or empty segments, no trailing slash), because paths are compared as strings
+def norm_dst($path; $base; $what):
+	$path
+	| must(type == "string"; "\($what) must be a string")
+	| must(test("^[^,\"\\n\\r]+$"); "\($what) contains a character that cannot go in a mount")
+	| must((split("/") | index("..")) == null; "\($what) may not contain ..")
+	| if startswith("/") then . else path_join($base; .) end
+	| "/" + (split("/") | map(select(. != "" and . != ".")) | join("/"))
 ;
 
-# where everything is mounted: the home, the boundary directory outside every home, and anything that sets .at
-# TODO verify on a real daemon that Docker mounts parents before children, which nested mounts under the home depend on
-def plan_mounts($d; $recs):
+def norm_at($at; $homeAt; $dir):
+	norm_dst($at; $homeAt; "'\($dir)/.tainon.jq': .at")
+;
+
+# ---- named mounts ----
+#
+# the host tier says what can be mounted (.mounts: a name to { src, dst, rw }), and an in-tree file only picks from that (.mount: a name to true, to the place it wants in the container, or to false to switch it off), so an agent can never name a host path or ask for write access
+
+def mount_keys:
+	[ "dst", "rw", "src" ]
+;
+
+# one entry of the host's catalog, held to its shape
+def mount_entry($name):
+	must(type == "object"; ".mounts.\($name) must be an object (src, and optionally dst and rw)")
+	| must((keys - mount_keys) == []; ".mounts.\($name) has keys it does not take (\(keys - mount_keys | map(tojson) | join(", "))); it takes \(mount_keys | join(", "))")
+	| must(.src | ok_path; ".mounts.\($name).src must be an absolute path with no commas, quotes, newlines, or ..")
+	| must(.dst == null or (.dst | type == "string"); ".mounts.\($name).dst must be a path in the container")
+	| must(.rw == null or (.rw | type == "boolean"); ".mounts.\($name).rw must be true or false (a mount is read-only unless it says rw: true)")
+;
+
+# what this config mounts, as [ { name, src, dst, dstWhat, rw } ] in name order: the project's place wins over the host's, and dst is null when neither says (then it is the same as src)
+# the whole catalog is checked, not just what was chosen (so a mistake in the host config shows at once), and a name has to be in it
+def mount_specs($hostFile):
+	(.mounts // {} | must(type == "object"; ".mounts must be an object (a map of names to mounts)")) as $catalog
+	| (.mount // {} | must(type == "object"; ".mount must be an object that picks mounts by name, like .mount.docs = true")) as $chosen
+	| ($catalog | with_entries(.key as $name | .value |= mount_entry($name))) as $checked
+	| $chosen
+	| to_entries
+	| map(
+		.key as $name
+		| .value as $want
+		| must($want == null or ($want | type == "boolean" or type == "string" or is_place); ".mount.\($name) must be true, false, or a path in the container")
+		| select($want != null and $want != false)
+		| must(
+			$checked[$name] != null;
+			".mount.\($name) names a mount that the host config ('\($hostFile)') does not define in .mounts (\(if ($checked | length) == 0 then "it defines none" else "it defines: \($checked | keys | join(", "))" end))"
+		)
+		| $checked[$name] as $entry
+		| (($want | type) == "string" or ($want | is_place)) as $own
+		| {
+			$name,
+			src: $entry.src,
+			dst: (if $own then $want else $entry.dst end),
+			dstWhat: (if $own then ".mount.\($name)" else ".mounts.\($name).dst" end),
+			rw: ($entry.rw // false),
+		}
+	)
+	| sort_by(.name)
+;
+
+# the host path of each chosen mount (name, path, name, path, and so on), which is what Bash walks to resolve each one
+def mount_srcs($hostFile):
+	[ mount_specs($hostFile)[] | .name, .src ]
+;
+
+# where everything is mounted: the home, the boundary directory outside every home, anything that sets .at, and the named mounts (from mount_specs, with $resolved mapping each name to its host path as Bash resolved it, or null when it is not there)
+def plan_mounts($d; $recs; $named; $resolved):
 	($recs | map({ key: .dir, value: . }) | from_entries) as $byDir
 	| (
 		$byDir[$d.home].at
@@ -403,7 +492,50 @@ def plan_mounts($d; $recs):
 			| { src: .dir, dst: norm_at(.at; $homeAt; .dir), role: "extra" }
 		),
 		empty
-	] as $mounts
+	] as $fixed
+	# the named mounts go on top of those, and a place a file wrote relative to its own directory is below where that directory is in the container (the deepest mount that holds it, as for the workdir below)
+	| (
+		$fixed
+		+ [
+			(
+				$named[]
+				| . as $n
+				| {
+					src: ($resolved[$n.name] // error("mount '\($n.name)': '\($n.src)' does not exist on this host (.mounts.\($n.name).src)")),
+					dst: (
+						if ($n.dst | is_place) then
+							norm_dst(
+								$n.dst.path;
+								(
+									if $n.dst.dir == null then
+										$homeAt
+									else
+										$n.dst.dir as $dir
+										| $fixed
+										| map(select(under(.src; $dir)))
+										| sort_by(.src | length)
+										| last
+										| must(. != null; "internal error: '\($dir)' is not inside any mount")
+										| path_join(.dst; rel_to(.src; $dir))
+									end
+								);
+								$n.dstWhat
+							)
+						elif $n.dst != null then
+							norm_dst($n.dst; $homeAt; $n.dstWhat)
+						else
+							norm_dst($n.src; $homeAt; ".mounts.\($n.name).src")
+						end
+					),
+					role: "mount",
+					name: $n.name,
+					ro: ($n.rw | not),
+					defaulted: ($n.dst == null),
+				}
+			),
+			empty
+		]
+	) as $mounts
 	| (
 		$mounts
 		| map(.src, .dst)
@@ -444,7 +576,8 @@ def plan($d; $f):
 	else . end
 
 	# mounts
-	| plan_mounts($d; $recs) as $pm
+	| mount_specs($f.hostConfigFile) as $named
+	| plan_mounts($d; $recs; $named; $f.mountSrcs // {}) as $pm
 	| $pm.mounts as $mounts
 	| $pm.homeAt as $homeAt
 	# the host config is the directory it is in and wherever it really lives (it may be a symlink), and neither may be somewhere the agent can write
@@ -460,11 +593,12 @@ def plan($d; $f):
 		| first
 	) as $hostHit
 	| if $hostHit != null then
-		error("the host config directory '\($hostHit.dir)' is inside the mounted directory '\($hostHit.mount.src)', so the agent could edit it; move one of them")
+		error("the host config directory '\($hostHit.dir)' is inside the mounted directory '\($hostHit.mount.src)', so the agent could \(if $hostHit.mount.ro == true then "read" else "edit" end) it; move one of them")
 	else . end
+	# (a named mount is never where you work or what a project is named for, so a read-only view of a directory cannot take the workdir from the mount that really is it)
 	| (
 		$mounts
-		| map(select(under(.src; $f.pwd)))
+		| map(select(.role != "mount" and under(.src; $f.pwd)))
 		| sort_by(.src | length)
 		| last
 		| must(. != null; "internal error: '\($f.pwd)' is not inside any mount")
@@ -542,7 +676,7 @@ def plan($d; $f):
 	| (($d.chain | last) // $d.home) as $inner
 	| (
 		$mounts
-		| map(select(under(.src; $inner)))
+		| map(select(.role != "mount" and under(.src; $inner)))
 		| sort_by(.src | length)
 		| last
 		| must(. != null; "internal error: '\($inner)' is not inside any mount")
@@ -616,7 +750,17 @@ def plan($d; $f):
 			(
 				$mounts[]
 				| select(.defaulted == true and under($homeAt; .dst))
-				| "'\(.src)' would be mounted at its own path, which is inside the home mount point '\($homeAt)' and shadows part of the home; set .at explicitly to silence this"
+				| if .role == "mount" then
+					"mount '\(.name)' ('\(.src)') would be mounted at its own path, which is inside the home mount point '\($homeAt)' and shadows part of the home; set .mounts.\(.name).dst (or .mount.\(.name) in a project) explicitly to silence this"
+				else
+					"'\(.src)' would be mounted at its own path, which is inside the home mount point '\($homeAt)' and shadows part of the home; set .at explicitly to silence this"
+				end
+			),
+			# a named mount over the directory you launched from hides it (its own files, a CLAUDE.md, a .tainon.jq), however its dst was chosen, since only a defaulted one is caught above
+			(
+				$mounts[]
+				| select(.role == "mount" and under(.dst; $workdir))
+				| "the working directory '\($workdir)' is inside mount '\(.name)' ('\(.src)' at '\(.dst)', \(if .ro == true then "read-only" else "read-write" end)), so what is on the host at '\($f.pwd)' is hidden behind it; give the mount another dst (or launch from elsewhere) to silence this"
 			),
 			empty
 		],
@@ -930,7 +1074,7 @@ def run_argv($plan; $f; $image):
 	+ (if $f.hasLocaltime then [ "--mount", "type=bind,src=/etc/localtime,dst=/etc/localtime,ro" ] else [] end)
 	+ (if $f.hasTimezone then [ "--mount", "type=bind,src=/etc/timezone,dst=/etc/timezone,ro" ] else [] end)
 	+ [ "--user", "\($f.uid):\($f.gid)" ]
-	+ ($plan.mounts | map("--mount", "type=bind,src=\(.src),dst=\(.dst)"))
+	+ ($plan.mounts | map("--mount", "type=bind,src=\(.src),dst=\(.dst)\(if .ro == true then ",ro" else "" end)"))
 	+ ($plan.env | to_entries | map("--env", "\(.key)=\(.value)"))
 	+ [ "--workdir", $plan.workdir, $image ]
 ;

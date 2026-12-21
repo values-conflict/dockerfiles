@@ -400,7 +400,89 @@ include "tainon"; ["/usr/local/bin/claude", "/usr/local", "/x"] | map(ancestors)
 null
 [["/usr","/usr/local","/usr/local/bin"],["/usr"],[]]
 
+# ---- named mounts ----
+
+# an in-tree file may pick mounts by name (and where they go in the container), but what they are is the host tier's: it cannot define one, or change a host path or its access
+include "tainon"; {mounts: {docs: {src: "/usr/share/doc"}}, env: {}} as $before | ($before | .mounts.evil = {src: "/", rw: true} | .mounts.docs.rw = true | .mount.docs = "/docs" | guard($before))
+null
+{"mounts":{"docs":{"src":"/usr/share/doc"}},"env":{},"mount":{"docs":"/docs"}}
+
+# a chosen mount's place in the container is the project's if it names one, else the host entry's, else null (which plan makes the same as its host path); true keeps the host's, false or null switches one off, and only the host can say rw
+include "tainon"; {mounts: {docs: {src: "/usr/share/doc"}, refs: {src: "/mnt/refs", dst: "refs", rw: true}, off: {src: "/mnt/off"}, nul: {src: "/mnt/nul"}, unused: {src: "/mnt/unused"}}, mount: {refs: true, docs: "/docs", off: false, nul: null}} | mount_specs("/cfg/config.jq")
+null
+[{"name":"docs","src":"/usr/share/doc","dst":"/docs","dstWhat":".mount.docs","rw":false},{"name":"refs","src":"/mnt/refs","dst":"refs","dstWhat":".mounts.refs.dst","rw":true}]
+
+# Bash gets the host paths to resolve as a flat list (name, path, name, path, and so on), and a config that picks nothing has nothing to resolve
+include "tainon"; [{mounts: {docs: {src: "/usr/share/doc"}, refs: {src: "/mnt/refs"}}, mount: {refs: true, docs: true}}, {mounts: {docs: {src: "/usr/share/doc"}}}, {}] | map(mount_srcs("/cfg/config.jq"))
+null
+[["docs","/usr/share/doc","refs","/mnt/refs"],[],[]]
+
+# a name the host does not define, and anything malformed, is an error that says what to fix (the whole catalog is checked, so a mistake in the host config shows even when nothing picks it, and "ro" is refused because "ro: false" would otherwise be read-only without a word)
+include "tainon"; [{mount: {nope: true}}, {mounts: {a: {src: "/a"}}, mount: {nope: true}}, {mount: ["docs"]}, {mount: {docs: 3}}, {mounts: {a: {src: "rel"}}}, {mounts: {a: {src: "/a,b"}}}, {mounts: {a: {src: "/a", ro: false}}}, {mounts: {a: {src: "/a", rw: "yes"}}}, {mounts: {a: {src: "/a", dst: 1}}}, {mounts: {a: "/a"}}, {mounts: []}] | map(try mount_specs("/cfg/config.jq") catch .)
+null
+[".mount.nope names a mount that the host config ('/cfg/config.jq') does not define in .mounts (it defines none)",".mount.nope names a mount that the host config ('/cfg/config.jq') does not define in .mounts (it defines: a)",".mount must be an object that picks mounts by name, like .mount.docs = true",".mount.docs must be true, false, or a path in the container",".mounts.a.src must be an absolute path with no commas, quotes, newlines, or ..",".mounts.a.src must be an absolute path with no commas, quotes, newlines, or ..",".mounts.a has keys it does not take (\"ro\"); it takes dst, rw, src",".mounts.a.rw must be true or false (a mount is read-only unless it says rw: true)",".mounts.a.dst must be a path in the container",".mounts.a must be an object (src, and optionally dst and rw)",".mounts must be an object (a map of names to mounts)"]
+
+# named mounts come after the home and the .at mounts, in name order, with the host path as Bash resolved it: read-only unless the host says rw, at the host path unless a dst says otherwise, and a relative dst is under the home mount point
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [], mounts: {docs: {src: "/usr/share/doc"}, refs: {src: "/mnt/refs", dst: "/refs", rw: true}, tmp: {src: "/mnt/t", dst: "t"}}, mount: {tmp: true, refs: true, docs: true}} | plan($d; $f) | {mounts: (.mounts | map([.src, .dst, .ro, .defaulted])), workdir, warnings}
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"docs":"/usr/share/doc","refs":"/mnt/refs-real","tmp":"/mnt/t"}}
+{"mounts":[["/h","/home/user",null,null],["/usr/share/doc","/usr/share/doc",true,true],["/mnt/refs-real","/refs",false,false],["/mnt/t","/home/user/t",true,false]],"workdir":"/home/user/x","warnings":[]}
+
+# a named mount is never where you work or what a project is named for, so a read-only view of the directory you are in cannot take the workdir from the mount that really is it
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [], mounts: {view: {src: "/h/x", dst: "/view"}}, mount: {view: true}} | plan($d; $f) | {mounts: (.mounts | map([.src, .dst, .ro])), workdir, slug}
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"view":"/h/x"}}
+{"mounts":[["/h","/home/user",null],["/h/x","/view",true]],"workdir":"/home/user/x","slug":"default"}
+
+# a mount whose host path is not there is refused by name, one that lands on another mount's destination is refused, a bad dst from the project names its key, and the host config may not be inside a mount that shows it (read-only or not)
+include "tainon"; . as $f | discover($f) as $d | [{mounts: {gone: {src: "/mnt/gone"}}, mount: {gone: true}}, {mounts: {docs: {src: "/usr/share/doc", dst: "/home/user"}}, mount: {docs: true}}, {mounts: {docs: {src: "/usr/share/doc"}}, mount: {docs: "../x"}}, {mounts: {docs: {src: "/usr/share/doc"}}, mount: {docs: "/a,b"}}, {mounts: {up: {src: "/"}}, mount: {up: true}}, {mounts: {up: {src: "/", rw: true}}, mount: {up: true}}, {mounts: {docs: {src: "/usr/share/doc"}, tmp: {src: "/mnt/t", dst: "/usr/share/doc"}}, mount: {docs: true, tmp: true}}] | map(. as $c | try ({tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} + $c | plan($d; $f) | "ok") catch .)
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"docs":"/usr/share/doc","tmp":"/mnt/t","up":"/"}}
+["mount 'gone': '/mnt/gone' does not exist on this host (.mounts.gone.src)","two mounts at the same destination '/home/user': '/h', '/usr/share/doc'",".mount.docs may not contain ..",".mount.docs contains a character that cannot go in a mount","the host config directory '/cfg' is inside the mounted directory '/', so the agent could read it; move one of them","the host config directory '/cfg' is inside the mounted directory '/', so the agent could edit it; move one of them","two mounts at the same destination '/usr/share/doc': '/usr/share/doc', '/mnt/t'"]
+
+# a mount that would appear at its own host path inside the home mount point shadows part of the home, so it warns (a dst of its own would not)
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [], mounts: {shadow: {src: "/home/user/refs"}, fine: {src: "/home/user/other", dst: "/other"}}, mount: {shadow: true, fine: true}} | plan($d; $f) | .warnings
+{"pwd":"/h/x","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"shadow":"/home/user/refs","fine":"/home/user/other"}}
+["mount 'shadow' ('/home/user/refs') would be mounted at its own path, which is inside the home mount point '/home/user' and shadows part of the home; set .mounts.shadow.dst (or .mount.shadow in a project) explicitly to silence this"]
+
+# a place in the container is canonical, because paths are compared as strings: no "." or empty segments and no trailing slash, and a relative one is under the base
+include "tainon"; ["./library", "a/./b//c/", "/x/./y/", "/", ".", "./"] | map(norm_dst(.; "/home/user"; "x"))
+null
+["/home/user/library","/home/user/a/b/c","/x/y","/","/home/user","/home/user"]
+
+# a relative place in .mount is recorded with the directory of the file that wrote it, since .mount is merged down the chain and the writer would be lost (an absolute one, true, and false are left alone, and one an outer file recorded keeps its own directory)
+include "tainon"; {tool: "claude", env: {}, recs: [], mount: {outer: {dir: "/h/x", path: "p"}}} as $before | ($before | .mount.rel = "./library" | .mount.abs = "/abs" | .mount.on = true | .mount.off = false) | stage($before; "/h/music"; false) | .mount
+null
+{"outer":{"dir":"/h/x","path":"p"},"rel":{"dir":"/h/music","path":"./library"},"abs":"/abs","on":true,"off":false}
+
+# a file cannot make up a directory to be relative to (only what it was given is kept), and the host tier's relative places have no directory, because they are under the home mount point
+include "tainon"; {tool: "claude", env: {}, recs: []} as $before | [(try ($before | .mount.x = {dir: "/h/other", path: "y"} | stage($before; "/h/music"; false)) catch .), ({mount: {docs: "docs", abs: "/a"}, tool: "claude"} | host_stage("/cfg/config.jq") | .mount)]
+null
+["'/h/music/.tainon.jq': .mount.x must be true, false, or a path in the container",{"docs":{"dir":null,"path":"docs"},"abs":"/a"}]
+
+# anything else in .mount is refused by name, however it got there
+include "tainon"; [{mount: {docs: {a: 1}}}, {mount: {docs: {dir: 1, path: "x"}}}] | map(try mount_specs("/cfg/config.jq") catch .)
+null
+[".mount.docs must be true, false, or a path in the container",".mount.docs must be true, false, or a path in the container"]
+
+# a place written relative to a file is below where that file's directory is in the container: ./library in music/.tainon.jq is music/library (and the same text one level up is not), a directory placed with .at takes it along, and the host tier's is under the home mount point
+include "tainon"; . as $f | discover($f) as $d | [{mount: {music: {dir: "/h/music", path: "./library"}}}, {mount: {music: {dir: "/h", path: "./library"}}}, {mount: {music: {dir: null, path: "library"}}}, {recs: [{dir: "/h/music", at: "mnt/m", dockerfile: null}], mount: {music: {dir: "/h/music", path: "./library"}}}, {mount: {music: {dir: "/h/music", path: "../x"}}}] | map(. as $c | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [], mounts: {music: {src: "/mnt/lib/music"}}} + $c | try (plan($d; $f) | [.mounts[-1].dst, .workdir, (.warnings | length)]) catch .)
+{"pwd":"/h/music","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"music":"/mnt/lib/music"}}
+[["/home/user/music/library","/home/user/music",0],["/home/user/library","/home/user/music",0],["/home/user/library","/home/user/music",0],["/home/user/mnt/m/library","/home/user/mnt/m",0],".mount.music may not contain .."]
+
+# a mount over the directory you launched from (or one above it) hides it, whatever chose its dst, so it warns; one beside it, below it, or a view of it elsewhere does not
+include "tainon"; . as $f | discover($f) as $d | [{music: "music"}, {music: "/home/user"}, {music: "other"}, {music: "music/sub"}, {music: "/view"}] | map(. as $dst | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [], mounts: {music: {src: "/mnt/lib/music", dst: $dst.music}}, mount: {music: true}} | try (plan($d; $f) | .warnings | length) catch "error")
+{"pwd":"/h/music","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"music":"/mnt/lib/music"}}
+[1,"error",0,0,0]
+
+# the warning names the mount, where it is, whether it is read-only, and what it hides
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [], mounts: {music: {src: "/mnt/lib/music", dst: "music"}}, mount: {music: true}} | plan($d; $f) | .warnings
+{"pwd":"/h/music/sub","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"],"mountSrcs":{"music":"/mnt/lib/music"}}
+["the working directory '/home/user/music/sub' is inside mount 'music' ('/mnt/lib/music' at '/home/user/music', read-only), so what is on the host at '/h/music/sub' is hidden behind it; give the mount another dst (or launch from elsewhere) to silence this"]
+
 # ---- docker run ----
+
+# a read-only mount says so to docker, and one without the flag stays read-write
+include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img") | map(select(startswith("type=bind,src=/")))
+[{"tool":"claude","runSlug":"s","mounts":[{"src":"/h","dst":"/home/user"},{"src":"/d","dst":"/docs","ro":true},{"src":"/w","dst":"/w","ro":false}],"env":{},"workdir":"/"},{"pwd":"/h","pid":"NNN","tty":false,"tz":"","hasLocaltime":false,"hasTimezone":false,"uid":1,"gid":2}]
+["type=bind,src=/h,dst=/home/user","type=bind,src=/d,dst=/docs,ro","type=bind,src=/w,dst=/w"]
 
 include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img")
 [{"tool":"claude","runSlug":"default-x","mounts":[{"src":"/h","dst":"/home/user"}],"env":{"USER":"u","HOME":"/home/user"},"workdir":"/home/user"},{"pwd":"/h/x","pid":"NNN","host":"Alpha.example.org","tty":true,"tz":"UTC","hasLocaltime":true,"hasTimezone":false,"uid":1,"gid":2}]

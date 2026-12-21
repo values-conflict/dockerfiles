@@ -64,6 +64,8 @@ Every file gets `$dir`, `$pwd`, `$uid`, `$gid`, and `$tool` as named arguments.
 | `.home` | the name of a home (a key of `.homes`); in the host-tier config, the default for directories outside every home | yes, names only |
 | `.homes` | map of home name to host path | host-tier only |
 | `.at` | where this directory appears in the container (relative is under the home mount point, `$dir` mirrors the host path); defaults to its natural location | yes |
+| `.mounts` | the extra mounts a project may pick, by name: `{ src, dst, rw }` each (see [Extra mounts](#extra-mounts)) | host-tier only |
+| `.mount` | which of those to mount: a name to `true`, to a place in the container, or to `false` to switch it off | yes, names and places only |
 | `.env` | passed with `--env`; `.env.USER` and `.env.HOME` are also used for passwd | yes, validated |
 | `.apt` | extra packages in the project overlay image | yes |
 | `.dockerfile` | override for the overlay Dockerfile (default: `.tainon.dockerfile` next to the `.tainon.jq`) | yes |
@@ -87,6 +89,31 @@ Every file gets `$dir`, `$pwd`, `$uid`, `$gid`, and `$tool` as named arguments.
 - **Outside every home**: at least one `.tainon.jq` must exist in `$PWD` or an ancestor (subdirectories inherit it).  The home name is the innermost explicit `.home`, otherwise the host-tier `.home`, otherwise an error.  The directory of the innermost file naming a home, or else of the nearest file, is mounted at its `.at`.  Each such file is run once only to learn which home it names (and again in the chain, with the config it really gets).
 - The workdir is the mount point of the directory plus `$PWD` relative to it.
 
+### Extra mounts
+
+A project can mount more of the host (reference checkouts, documentation, a dataset), usually read-only.  What can be mounted is the host tier's to say, and a project only picks from that, the same way `.home` picks from `.homes`:
+
+```jq
+# ${XDG_CONFIG_HOME:-$HOME/.config}/tainon/config.jq
+.mounts.docs = { src: "/usr/share/doc" }
+.mounts.refs = { src: "/mnt/data/refs", dst: "/refs" }
+.mounts.scratch = { src: "/mnt/data/scratch", rw: true }
+
+# acme/.tainon.jq
+.mount.docs = true
+.mount.refs = "/opt/refs"
+.mount.library = "./library"
+```
+
+- **`.mounts.<name>`** (host-tier only) is an object with `src`, `dst`, and `rw`.  `src` is an absolute host path that must exist when the mount is picked (it is resolved physically first, so a symlink is fine).  `dst` is where it appears in the container, relative to the home mount point if it is relative, and by default it is `src` as written.  `rw` defaults to `false`: a mount is read-only unless the host config says `rw: true`.  Any other key is an error (so `ro: false` cannot quietly stay read-only), and every entry is checked on every launch, whether or not anything picks it.
+- **`.mount.<name>`** picks one.  `true` mounts it as the host config describes it, a string mounts it at that place in the container instead, and `false` or `null` switches it off, so a nearer file can drop what an outer file (or the host config) turned on.  It follows the chain like `.env`: the nearest file wins per name.  The host config may set `.mount` too, as the default for every project.
+- A relative place in a `.tainon.jq` is relative to the directory of the file that wrote it, as `.dockerfile` is (so `./library` in `music/.tainon.jq` is `music/library`, wherever `music` is in the container, `.at` included), and a subdirectory that inherits it keeps that base, while a nearer file that writes the same text is relative to itself.  It is recorded with its file's directory as the chain runs, so a file cannot make up another directory to be relative to (and `..` is refused).  The host config has no directory, so a relative `dst` there is under the home mount point.  Every place is cleaned up first: `.` segments, empty ones, and a trailing slash are dropped (`./library` is `library`), and that goes for `.at` too.
+- A project cannot change `src` or `rw`, and a name the host config does not define is an error.
+- A picked mount is never where you work, and never what a project is named for, so `$PWD` and the image slug ignore them (a read-only mount of the directory you are in does not move the workdir into it).
+- A mount whose `dst` is not given, and whose own path lands inside the home mount point, warns because it shadows part of the home.
+- A mount at or above the workdir warns however its `dst` was chosen, because Docker puts it over the host's directory there and hides what that holds (the project's own files, a `CLAUDE.md`, a `.tainon.jq`): launching from `~/music` with `.mounts.music.dst = "music"` shows the container the library instead of the project.  It is only a warning, since mounting something over the directory you work in can be what you mean.
+- A `dst` inside a directory that is itself mounted (the home, usually) makes Docker create an empty directory on the host to mount on: `/home/user/music/library` leaves an empty `library` in the host's `music`.  That is Docker's own behavior, so tainon leaves it alone, and the empty directory can be deleted whenever nothing is running.
+
 ## Trust
 
 The agent can write every `.tainon.jq` and `.tainon.dockerfile` under any directory mounted read-write, so anything that widens privileges must not come from in-tree files.
@@ -95,6 +122,7 @@ The agent can write every `.tainon.jq` and `.tainon.dockerfile` under any direct
 - **In-tree tier**: after each file runs, every key outside the whitelist above is reset to its value from before that file.  Per tool only `env` and `apt` are taken, so a file that deletes `.tools` cannot wipe the host tier's `image` and `graft` mappings.
 - **Environment**: in-tree files run under `env -i`, so `env` cannot copy host variables (API keys, say) into the container.
 - **Homes**: in-tree files can only name a home, never give a path, so the host-tier `.homes` map is the allowlist.  Residual risk: an agent that controls a worktree can name any other home the operator defined.
+- **Mounts**: in-tree files can only pick names from the host tier's `.mounts` and choose where they appear in the container, never a host path or write access (`.mounts` is not in the whitelist, so what a file does to it is reset).  Residual risk: an agent that controls a project can opt it into any mount the operator defined (a read-write one included), so a catalog entry should be something any project may have.  Where it appears is no new power, since `.at` already puts an agent-writable directory at any place in the container.
 - **Names**: an in-tree `.name` can make a project share a tag with another one, and projects with the same name share their images on purpose.  Builds always run and layers are addressed by content, so nothing stays poisoned, but a launch of the other project in the seconds between a build and its `docker run` (which is by tag) could get the wrong image.
 - **`.tainon.dockerfile`** runs only inside `docker build` with no context and no host mounts, must be relative with no `..`, and must resolve inside its own directory.
 - **Paths**: every host path that is compared (`$PWD`, the homes, the host config, `.tainon.dockerfile`) is resolved physically first, and only resolved paths are compared as strings.  A symlink out of a home therefore means "outside the home" (inside the container the link would dangle anyway).
@@ -120,7 +148,8 @@ Errors stop before anything is built:
 - outside every home with no home named anywhere and no default `.home` in the host-tier config
 - a home name missing from `.homes`, or its path missing on this host
 - a file naming a different home than the one containing `$PWD`
-- two mounts at the same destination, or the host config directory inside a mount
+- two mounts at the same destination, or the host config directory inside a mount (read-only too, since the agent could read it)
+- a `.mount` name the host config does not define in `.mounts`, a malformed `.mounts` entry (any of them, picked or not), or a picked mount whose `src` does not exist on this host
 - invalid `.env`, `.apt`, graft, or `.dockerfile` values
 - an image missing that `--pull` says not to pull (or the pull fails)
 - a `.tainon.jq` that fails to evaluate
@@ -130,3 +159,5 @@ Warnings keep going:
 - the tool image has no graft config, so it runs as-is and any `.apt` or `.dockerfile` is ignored
 - more than one `.tainon.dockerfile` in the chain (the nearest wins), or `.apt` set alongside one (`.apt` is ignored)
 - a defaulted `.at` for a directory outside every home lands inside the home mount point, shadowing part of it
+- a named mount with no `dst` has a path inside the home mount point, shadowing part of it
+- the workdir is at or under a named mount's `dst`, so the directory you launched from is hidden behind the mount

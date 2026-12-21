@@ -229,6 +229,25 @@ for dir in ${chain[@]+"${chain[@]}"}; do
 	cfg="$(_jq <<<"$after" --compact-output --argjson before "$cfg" --arg dir "$dir" --argjson hasDockerfile "$hasDockerfile" 'include "tainon"; guarded(stage($before; $dir; $hasDockerfile))')"
 done
 
+# named mounts: the host paths of the ones the finished config picks, resolved like the homes (a path that is not there is passed as null, and plan refuses it by name)
+# (this is after the chain because the project is what picks them, and it is the host tier's .mounts that says what each one is)
+eval_jq <<<"$cfg" --arg file "$hostFile" 'include "tainon"; guarded({ mountSrcs: mount_srcs($file) } | sh_vars)'
+mountArgs=()
+for (( i = 0; i < ${#mountSrcs[@]}; i += 2 )); do
+	resolved="$(readlink -f -- "${mountSrcs[i + 1]}" 2>/dev/null || :)"
+	[ -e "$resolved" ] || resolved=
+	mountArgs+=( "${mountSrcs[i]}" "$resolved" )
+done
+mountJson="$(
+	jq --null-input --compact-output '
+		$ARGS.positional as $p
+		| [ range(0; $p | length; 2) ]
+		| map({ key: $p[.], value: (if $p[. + 1] == "" then null else $p[. + 1] end) })
+		| from_entries
+	' --args ${mountArgs[@]+"${mountArgs[@]}"}
+)"
+facts="$(jq <<<"$facts" --compact-output --argjson m "$mountJson" '. + { mountSrcs: $m }')"
+
 plan="$(_jq <<<"$cfg" --compact-output --argjson d "$disc" --argjson f "$facts" 'include "tainon"; guarded(plan($d; $f))')"
 
 eval_jq <<<"$plan" '
