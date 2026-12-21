@@ -220,6 +220,26 @@ include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null
 {"pwd":"/w/foo/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":true}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
 "w-foo"
 
+# a session is named for where it was launched and its image for its config: a directory with no file of its own shares the image of the one above it (here the home), but it is still its own container
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: ["rsync"], tools: {}, recs: []} | plan($d; $f) | [.slug, .runSlug, .overlayTag]
+{"pwd":"/h/widgets/gadget/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["default","gadget-src","tainon:default"]
+
+# the home itself is still named for the home
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} | plan($d; $f) | [.slug, .runSlug]
+{"pwd":"/h","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["default","default"]
+
+# a .name is the base for the session by its place below it, however far below the innermost file that is, while the image stays at the file
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: [{dir: "/foo/bar/baz", at: null, dockerfile: null, home: null, name: "outer"}]} | plan($d; $f) | [.slug, .runSlug]
+{"pwd":"/foo/bar/baz/sub/dir","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/foo/bar","file":false}},"walk":[{"dir":"/foo/bar/baz","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["outer","outer-sub-dir"]
+
+# outside every home the session is named for the end of the path it was launched from, and the image for the end of the worktree's
+include "tainon"; . as $f | discover($f) as $d | {tool: "claude", cliImage: null, prefix: "tainon", env: {USER: "user"}, apt: [], tools: {}, recs: []} | plan($d; $f) | [.slug, .runSlug]
+{"pwd":"/w/foo/src","uid":1000,"gid":1000,"user":"user","homes":{"default":{"path":"/h","file":false}},"walk":[{"dir":"/w/foo","home":null}],"defaultHome":"default","hostConfigFile":"/cfg/config.jq","hostConfigDirs":["/cfg"]}
+["w-foo","foo-src"]
+
 # the slug rules by themselves: the default home is left out unless nothing else is left, every other character is a hyphen, and a name is held to the same alphabet
 include "tainon"; [make_slug(null; ""; "main"; "main"; "mnt/data/org/acme/web"; "/d"), make_slug(null; ""; "main"; "main"; "home/alice/src/git/widgets/gadget"; "/d"), make_slug(null; ""; "main"; "main"; "llama-tune"; "/d"), make_slug(null; ""; "main"; "main"; "go/rsyncfs"; "/d"), make_slug(null; ""; "main"; "main"; ""; "/d"), make_slug(null; ""; "work"; "main"; "vc/app"; "/d"), make_slug(null; ""; "work"; null; "vc/app"; "/d"), make_slug(null; ""; "work"; "main"; ""; "/d"), make_slug("acme"; ""; "main"; "main"; "mnt/x/y"; "/d"), make_slug(null; ""; "Work_Home"; "x"; "My Proj/Sub.Dir_X"; "/d")]
 null
@@ -383,30 +403,40 @@ null
 # ---- docker run ----
 
 include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img")
-[{"tool":"claude","slug":"default-x","mounts":[{"src":"/h","dst":"/home/user"}],"env":{"USER":"u","HOME":"/home/user"},"workdir":"/home/user"},{"pwd":"/h/x","pid":"NNN","host":"Alpha.example.org","tty":true,"tz":"UTC","hasLocaltime":true,"hasTimezone":false,"uid":1,"gid":2}]
-["run","--rm","--interactive","--init","--security-opt","no-new-privileges","--name","tainon-default-x-claude-NNN","--hostname","alpha-tainon-default-x-claude-NNN","--label","xyz.tianon.vc.tainon.tool=claude","--label","xyz.tianon.vc.tainon.dir=/h/x","--tty","--env","TERM","--env","COLORTERM=truecolor","--env","TZ=UTC","--mount","type=bind,src=/etc/localtime,dst=/etc/localtime,ro","--user","1:2","--mount","type=bind,src=/h,dst=/home/user","--env","USER=u","--env","HOME=/home/user","--workdir","/home/user","img"]
+[{"tool":"claude","runSlug":"default-x","mounts":[{"src":"/h","dst":"/home/user"}],"env":{"USER":"u","HOME":"/home/user"},"workdir":"/home/user"},{"pwd":"/h/x","pid":"NNN","host":"Alpha.example.org","tty":true,"tz":"UTC","hasLocaltime":true,"hasTimezone":false,"uid":1,"gid":2}]
+["run","--rm","--interactive","--init","--security-opt","no-new-privileges","--name","tainon-default-x-claude-NNN","--hostname","tainon-default-x-claude-NNN.alpha.example.org","--label","xyz.tianon.vc.tainon.tool=claude","--label","xyz.tianon.vc.tainon.dir=/h/x","--tty","--env","TERM","--env","COLORTERM=truecolor","--env","TZ=UTC","--mount","type=bind,src=/etc/localtime,dst=/etc/localtime,ro","--user","1:2","--mount","type=bind,src=/h,dst=/home/user","--env","USER=u","--env","HOME=/home/user","--workdir","/home/user","img"]
 
-# the container's name is the slug, the tool, and the PID, and its hostname is that behind the host's first label (as a hostname, so lowercase letters, digits, and hyphens)
-include "tainon"; [run_name({tool: "claude", slug: "widgets-gadget"}; {pid: "3029386"}), run_name({tool: "llama.cpp", slug: "acme"}; {pid: "NNN"})]
+# the container's name is where it was launched, the tool, and the PID, and its hostname is that with the host's own hostname after it as its domain (every label as a hostname label, so lowercase letters, digits, and hyphens)
+include "tainon"; [run_name({tool: "claude", runSlug: "widgets-gadget"}; {pid: "3029386"}), run_name({tool: "llama.cpp", runSlug: "acme"}; {pid: "NNN"})]
 null
 ["tainon-widgets-gadget-claude-3029386","tainon-acme-llama-cpp-NNN"]
 
-include "tainon"; [run_hostname({tool: "claude", slug: "acme"}; {host: "Alpha.example.org", pid: "586251"}), run_hostname({tool: "claude", slug: "acme"}; {host: "My_Host", pid: "586251"}), run_hostname({tool: "llama.cpp", slug: "acme"}; {host: "alpha", pid: "1"}), run_hostname({tool: "claude", slug: "acme"}; {pid: "586251"}), run_hostname({tool: "claude", slug: "acme"}; {host: "", pid: "586251"})]
+include "tainon"; [run_hostname({tool: "claude", runSlug: "acme"}; {host: "Alpha.example.org", pid: "586251"}), run_hostname({tool: "claude", runSlug: "acme"}; {host: "My_Host", pid: "586251"}), run_hostname({tool: "llama.cpp", runSlug: "acme"}; {host: "alpha", pid: "1"}), run_hostname({tool: "claude", runSlug: "acme"}; {pid: "586251"}), run_hostname({tool: "claude", runSlug: "acme"}; {host: "", pid: "586251"}), run_hostname({tool: "claude", runSlug: "acme"}; {host: "Alpha.Ex_Ample..org.", pid: "586251"})]
 null
-["alpha-tainon-acme-claude-586251","my-host-tainon-acme-claude-586251","alpha-tainon-acme-llama-cpp-1","tainon-acme-claude-586251","tainon-acme-claude-586251"]
+["tainon-acme-claude-586251.alpha.example.org","tainon-acme-claude-586251.my-host","tainon-acme-llama-cpp-1.alpha","tainon-acme-claude-586251","tainon-acme-claude-586251","tainon-acme-claude-586251.alpha.ex-ample.org"]
 
-# a hostname is 63 characters at most: the host is cut to 16, then the slug loses its start, and the tool and PID stay
-include "tainon"; run_hostname({tool: "claude", slug: (("s" * 30) + "-end")}; {host: "a-very-long-hostname-that-goes-on", pid: "3029386"}) | [., length]
+# a tainon started inside a tainon container reads its parent's hostname as its host, so the names nest and the real host stays at the end
+include "tainon"; run_hostname({tool: "claude", runSlug: "acme"}; {host: "tainon-w-claude-1.alpha.example.org", pid: "2"})
 null
-["a-very-long-host-tainon-ssssssssssssssssssss-end-claude-3029386",63]
+"tainon-acme-claude-2.tainon-w-claude-1.alpha.example.org"
 
-# a host that is cut where a hyphen was does not leave it dangling, and a hostile tool name cannot push the end past 63 (it just loses its tail)
-include "tainon"; [run_hostname({tool: "claude", slug: "x"}; {host: "abcdefghijklmno-pqrstuvwxyz", pid: "1"}), (run_hostname({tool: ("t" * 80), slug: "x"}; {host: "alpha", pid: "1"}) | length)]
+# a host with room keeps all of its labels
+include "tainon"; run_hostname({tool: "claude", runSlug: "acme-web"}; {host: "workstation01.corp.example.com", pid: "1763965"})
 null
-["abcdefghijklmno-tainon-x-claude-1",63]
+"tainon-acme-web-claude-1763965.workstation01.corp.example.com"
+
+# a hostname is 64 bytes at most, and the end of a slug says the most, so the host loses labels from the right (never the first) to leave the slug 16 characters, and what is left fills the 64 exactly
+include "tainon"; run_hostname({tool: "claude", runSlug: ("a" * 30)}; {host: "workstation01.corp.example.com", pid: "1763965"}) | [., length, (split(".")[0] | length)]
+null
+["tainon-aaaaaaaaaaaaaaaaaaaaaaa-claude-1763965.workstation01.corp",64,45]
+
+# a first label too long for the name is cut (and does not end in a hyphen), and a hostile tool name cannot push the end past the limit (it just loses its tail, and with no host left the 63 of a single label applies)
+include "tainon"; [(run_hostname({tool: "claude", runSlug: "x"}; {host: (("a" * 45) + "-" + ("b" * 14)), pid: "1"}) | [length, .[-3:], (split(".")[1] | length)]), (run_hostname({tool: ("t" * 80), runSlug: "x"}; {host: "alpha", pid: "1"}) | length)]
+null
+[[63,"aaa",45],63]
 
 include "tainon"; . as [$plan, $f] | run_argv($plan; $f; "img") | index("--tty")
-[{"tool":"claude","slug":"s","mounts":[],"env":{},"workdir":"/"},{"pwd":"/h","pid":"NNN","tty":false,"tz":"","hasLocaltime":false,"hasTimezone":false,"uid":1,"gid":2}]
+[{"tool":"claude","runSlug":"s","mounts":[],"env":{},"workdir":"/"},{"pwd":"/h","pid":"NNN","tty":false,"tz":"","hasLocaltime":false,"hasTimezone":false,"uid":1,"gid":2}]
 null
 
 # ---- the helpers ----

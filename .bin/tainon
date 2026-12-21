@@ -79,7 +79,7 @@ fi
 pid="$$"
 if [ -n "$dryRun" ]; then pid=NNN; fi
 
-# this host's own name, as the kernel has it (tainon.jq takes the first label of it for the container's hostname, so a name a tool shows can be matched to a host)
+# this host's own name, as the kernel has it (tainon.jq puts it after the container's own name as its domain, so a hostname a tool shows says which host it is on, and a tainon inside a tainon container nests)
 host="$(uname -n)"
 
 # ---- facts ----

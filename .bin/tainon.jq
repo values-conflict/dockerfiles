@@ -561,6 +561,18 @@ def plan($d; $f):
 		$slugRel;
 		$inner
 	) as $slug
+
+	# the container and its hostname name the session, so they follow where it was launched ($PWD) by the same rules, while the image above follows the config (a directory with no file of its own has the config of the one above it, so it shares that image, but it is still a different session)
+	| (rel_to($homeAt; $workdir) // $workdir[1:]) as $runRel
+	| ($recs | map(select(.name != null and under(.dir; $f.pwd))) | last) as $runBase
+	| make_slug(
+		$runBase.name;
+		(if $runBase == null then "" else (rel_to($runBase.dir; $f.pwd) // "") end);
+		$d.name;
+		$f.defaultHome;
+		$runRel;
+		$f.pwd
+	) as $runSlug
 	| (($apt | length) > 0 or $dockerfile != null) as $overlay
 	| {
 		$tool,
@@ -573,6 +585,7 @@ def plan($d; $f):
 		dockerfile: ($dockerfile.path // null),
 		$overlay,
 		$slug,
+		$runSlug,
 		overlayTag: "tainon:\($slug)",
 		finalTag: (
 			if $overlay then
@@ -844,32 +857,59 @@ def final_dockerfile($plan; $spec; $toolInspect; $targetInspect; $target):
 
 # the container is named for what it runs and where, and the PID of this process (which "docker run" keeps) makes it unique, so several can run in one directory
 def run_name($plan; $f):
-	"tainon-\($plan.slug)-\($plan.tool | slug_part)-\($f.pid)"
+	"tainon-\($plan.runSlug)-\($plan.tool | slug_part)-\($f.pid)"
 ;
 
-# the hostname is the container's name behind the host's own (the first label of it), so a name a tool shows (Claude's web interface shows the hostname) is matched to "docker ps" by eye, and it reads as a machine of the host's: alpha-tainon-acme-claude-586251
-# a hostname label is 63 characters at most, so the host is cut to 16 first and then the slug loses its start (the end of a slug says the most), and the tool and PID are never cut
+# the kernel allows a hostname 64 bytes (the whole of it, dots and all) and DNS allows a label of it 63, and a slug is kept to this much of itself before its host starts to lose labels
+def hostname_max:
+	64
+;
+
+def label_max:
+	63
+;
+
+def slug_floor:
+	16
+;
+
+# the hostname is the container's name with the host's own hostname after it, as if that were its domain: tainon-acme-claude-586251.alpha.example.org
+# so its first label is the "docker ps" name (the hostname is what a tool shows, and Claude's web interface does), "hostname -s" is exactly that, and a tainon started inside a tainon container nests, since it reads the parent's hostname as its host
+# the end of a slug says the most, so to fit hostname_max the host loses labels from the right (never the first) while that leaves the slug its floor, then the first label is cut if it must be, then the slug loses its start, and the tool and PID are never cut
 def run_hostname($plan; $f):
-	(($f.host // "") | (split(".")[0] // "") | slug_part | .[0:16] | gsub("-+$"; "")) as $host
+	(
+		($f.host // "")
+		| split(".")
+		| map(slug_part | .[0:label_max] | gsub("-+$"; ""))
+		| map(select(. != ""))
+	) as $labels
 	| "-\($plan.tool | slug_part)-\($f.pid)" as $tail
+	| (("tainon-" | length) + ($tail | length)) as $fixed
+	| ($plan.runSlug | length | [., slug_floor] | min) as $want
 	| (
-		[
-			63 - ($host | length) - (if $host == "" then 0 else 1 end) - ("tainon-" | length) - ($tail | length),
-			0
-		]
+		[ range($labels | length; 0; -1) ]
+		| map(select((($labels[:.] | join(".") | length) + 1 + $fixed + $want) <= hostname_max))
+		| first // ([ ($labels | length), 1 ] | min)
+	) as $keep
+	| (
+		$labels[:$keep]
+		| join(".")
+		| .[0:([ hostname_max - 1 - $fixed - $want, 0 ] | max)]
+		| gsub("[-.]+$"; "")
+	) as $host
+	| (
+		[ (if $host == "" then label_max else hostname_max - 1 - ($host | length) end) - $fixed, 0 ]
 		| max
 	) as $room
 	| (
-		$plan.slug
+		$plan.runSlug
 		| if length > $room then .[length - $room:] else . end
 		| gsub("^-+"; "")
 	) as $slug
-	| (
-		(if $host == "" then "" else "\($host)-" end)
-		+ "tainon-\($slug)\($tail)"
-	)
-	| .[0:63]
-	| gsub("-+$"; "")
+	| "tainon-\($slug)\($tail)" as $own
+	| (if $host == "" then $own else "\($own).\($host)" end)
+	| .[0:(if $host == "" then label_max else hostname_max end)]
+	| gsub("[-.]+$"; "")
 ;
 
 def run_argv($plan; $f; $image):
