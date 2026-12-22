@@ -1,7 +1,15 @@
 name: Auto-Update
 
 # "plan" lists what might have updates, each "update" job updates, builds, and tests one of them (with no ability to push), and "push" is the only writer
-# (there is deliberately no CI on the result: nothing gets pushed which was not already built and tested)
+# (there is deliberately no CI on the result: nothing gets pushed which was not already built and tested, on amd64)
+
+# TODO test the other architectures before pushing too
+# right now an update is only tested on amd64 (a job has one runner), and a push by this workflow does not start "ci.yml" (a push with the token of a workflow never starts one), so what tests an update on the other architectures is the next scheduled run of "ci.yml", which can be days away
+# the way to fan this out is to make every architecture take the same path:
+#   - "update" only makes the patch (and refuses a downgrade), which needs no more than a cheap runner
+#   - "test" is a matrix of every directory and every runner in "runners" of ".github/ci/ci.jq": it applies the patch of its directory, runs the jobs for its runner ("run.sh" takes the runner), and leaves a marker with the hash of the patch and the identities it tested
+#   - "push" only keeps a patch which has a marker from every runner ("land.sh" would check them, with "all_current" for each one of them)
+# then a new runner is one more entry in "runners", and nothing else
 
 on:
   workflow_dispatch:
@@ -102,7 +110,8 @@ jobs:
         if: steps.update.outputs.changed
         run: |
           plan="$(.github/ci/plan.sh HEAD^)"
-          jq <<<"$plan" .strategy | .github/ci/run.sh
+          # (only the jobs for this runner: the ones for the other architectures would fail here, see the TODO at the top)
+          jq <<<"$plan" .strategy | .github/ci/run.sh ubuntu-latest
           mkdir "$RUNNER_TEMP/update"
           jq <<<"$plan" .identities > "$RUNNER_TEMP/update/$dir.tested.json"
           git format-patch -1 --stdout > "$RUNNER_TEMP/update/$dir.patch"

@@ -71,3 +71,18 @@ include "ci"; requested([]), requested(["sbx"])
 include "ci"; try requested(["claud"]) catch .
 ["claude"]
 "no such image(s): claud"
+
+# every architecture has jobs of its own, on its own runner, with the images which have it (a child never has one its parent has not)
+include "ci"; def a($id; $arch; $from; $parent): { ($arch): { tags: ["tainon/\($id):latest"], froms: [$from], platformString: (if $arch == "amd64" then "linux/amd64" else "linux/arm64/v8" end), parents: { ($from): { sourceId: $parent } } } }; def s($id; $arches; $from; $parent): { ($id): { sourceId: $id, entries: [{ Directory: $id, File: "Dockerfile" }], arches: ($arches | map(a($id; .; $from; $parent)) | add) } }; (s("p"; ["amd64", "arm64v8"]; "debian:trixie"; null) + s("c"; ["amd64"]; "tainon/p:latest"; "p")) | strategy | .matrix.include | map({ name, os, platforms: [ .runs.build | scan("--platform '[^']+'") ] })
+null
+[{"name":"tainon/p:latest, tainon/c:latest","os":"ubuntu-latest","platforms":["--platform 'linux/amd64'","--platform 'linux/amd64'"]},{"name":"tainon/p:latest (arm64v8)","os":"ubuntu-26.04-arm","platforms":["--platform 'linux/arm64/v8'"]}]
+
+# a BuildKit build is told which syntax to use, and any other is not
+include "ci"; def s($id; $builder): { ($id): { sourceId: $id, entries: [{ Directory: $id, File: "Dockerfile" } + (if $builder then { Builder: "buildkit" } else {} end)], arches: { amd64: { tags: ["tainon/\($id):latest"], froms: ["debian:trixie"], platformString: "linux/amd64", parents: {} } } } }; (s("a"; true) + s("b"; false)) | strategy | .matrix.include | map({ name, syntax: (.runs.build | contains("--build-arg BUILDKIT_SYNTAX='tianon/buildkit'")) })
+null
+[{"name":"tainon/a:latest","syntax":true},{"name":"tainon/b:latest","syntax":false}]
+
+# an image no runner can test is an error
+include "ci"; { s: { sourceId: "s", entries: [{ Directory: "s", File: "Dockerfile" }], arches: { s390x: { tags: ["tainon/s:latest"], froms: [], platformString: "linux/s390x", parents: {} } } } } | try strategy catch .
+null
+"no runner for any architecture of s/Dockerfile: amd64, arm64v8 are what there are"
