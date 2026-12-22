@@ -122,12 +122,34 @@ def tracks:
 	]
 ;
 
-# input: { dir, versions, files: { <file>: { froms, commit } }, baseArches: { <image>: [ arch ] }, builder? }
+# input: the text of a Dockerfile
+# output: whether it needs BuildKit (the builder of bashbrew is classic unless it says otherwise): a feature which only BuildKit has, in an instruction (the options come first)
+# (a "syntax" directive is not one: it is ignored, because every build is told which syntax to use, see "BUILDKIT_SYNTAX" in "ci.jq")
+def needs_buildkit:
+	split("\n")
+	| any(
+		.[];
+		test("^\\s*#\\s*check\\s*="; "i")
+		or test("^\\s*RUN\\s+(?:--\\S+\\s+)*?--(?:mount|network|security)(?:=|\\s|$)"; "i")
+		or test("^\\s*(?:COPY|ADD)\\s+(?:--\\S+\\s+)*?--(?:link|chmod|parents|exclude|checksum|keep-git-dir|unpack)(?:=|\\s|$)"; "i")
+		# (the platform arguments of a build are only there with BuildKit)
+		or (test("^\\s*#") | not) and test("[$][{]?(?:TARGET|BUILD)(?:PLATFORM|OS|ARCH|VARIANT)\\b")
+	)
+;
+
+# input: the text of a Dockerfile
+# output: whether it has a heredoc ("RUN <<EOF"), which is not supported (and not the "<<<" of a shell)
+def has_heredoc:
+	split("\n")
+	| any(.[]; test("^\\s*(?:RUN|COPY|ADD)\\b.*(?<!<)<<-?\\s*[\"']?[A-Za-z_]"; "i"))
+;
+
+# input: { dir, versions, files: { <file>: { froms, dockerfile? } } }
 #   versions: the content of "versions.json"
-#   files: for every Dockerfile, the (external) images it builds on and the commit it was last changed in
-#   baseArches: the architectures of every one of those images
-# output: array of library entries, as { Tags, Architectures, GitCommit, Directory, File, Builder? }
-def library_entries:
+#   files: for every Dockerfile, the images it builds on and (to tell if it needs BuildKit) its text
+# output: the tracks of the directory (the ones which are left once tags are claimed), as { name, version, tags, file, froms, builder, archSets, archNot }
+# (architectures are a separate step, see "track_arches", because those of an image can depend on the ones of another image of the same repository)
+def library_tracks:
 	. as $in
 	| [
 		.versions
@@ -135,6 +157,7 @@ def library_entries:
 		| . as $track
 		| (if .name == "" then "Dockerfile" else "Dockerfile.\(.name)" end) as $file
 		| ($in.files[$file] // error("no \($file) for track \(.name | tojson)")) as $f
+		| if ($f.dockerfile // "" | has_heredoc) then error("\($file) has a heredoc, which is not supported") else . end
 		| .tagOpts as $opts
 		| ($opts.suffix // "") as $suffix
 		| (.name | tag_safe) as $name
@@ -165,57 +188,158 @@ def library_entries:
 			tags: (if $opts.only then [] else $derived end),
 			pinned: ($opts.only // $opts.add // []),
 			file: $file,
-			commit: $f.commit,
 			archSets: $track.archSets,
 			archNot: $track.archNot,
 			froms: $f.froms,
+			builder: (if ($f.dockerfile // "" | needs_buildkit) then "buildkit" else null end),
 		}
 	]
 	| claim_tags
+	| map(. + { tags: (.tags + (.pinned // []) | dedupe) } | del(.pinned, .group))
+;
+
+# input: a track (see "library_tracks")
+# output: its architectures: every "arches" it names, intersected with the ones of every image it builds on ($base: { <image>: [ arch ] })
+# no "arches" anywhere means whatever the base images support, { "amd64": {} } is how to say "only that", and { "s390x": false } is "anything but that"
+def track_arches($base):
+	. as $track
+	| [
+		$track.archSets[],
+		($track.froms[] | $base[.] // error("unknown architectures for \(.)"))
+	]
+	| intersection
+	| . - $track.archNot
+	| sort
+	| if length == 0 then error("no architectures in common for \($track.file)") else . end
+;
+
+# input: { dir, commit, versions, files: { <file>: { froms, dockerfile? } }, baseArches: { <image>: [ arch ] } }
+#   commit: the commit the entries are about (what is built is decided by the tree of a directory, not by this, so one commit is enough for all of them)
+#   (see "library_tracks"; baseArches has the architectures of every image in a "froms")
+# output: array of library entries, as { Tags, Architectures, GitCommit, Directory, File, Builder? } (the builder is only there when the Dockerfile needs BuildKit)
+def library_entries:
+	. as $in
+	| library_tracks
 	| map(
-		# (only for the tracks which are left: one which was dropped never needs its architectures to make sense)
-		.file as $file
-		| .archNot as $not
-		| {
-			Tags: (.tags + (.pinned // []) | dedupe),
-			# no "arches" anywhere means whatever the base images support, { "amd64": {} } is how to say "only that", and { "s390x": false } is "anything but that"
-			Architectures: (
-				[
-					.archSets[],
-					(.froms[] | $in.baseArches[.] // error("unknown architectures for \(.)"))
-				]
-				| intersection
-				| . - $not
-				| sort
-				| if length == 0 then error("no architectures in common for \($file)") else . end
-			),
-			GitCommit: .commit,
+		{
+			Tags: .tags,
+			Architectures: track_arches($in.baseArches),
+			GitCommit: $in.commit,
 			Directory: $in.dir,
 			File: .file,
-			Builder: $in.builder,
+			Builder: .builder,
 		}
 		| with_entries(select(.value != null))
 	)
 ;
 
+# input: a bashbrew architecture
+# output: its platform, as docker and OCI spell it
+def bashbrew_platform:
+	{
+		"amd64": "linux/amd64",
+		"arm32v5": "linux/arm/v5",
+		"arm32v6": "linux/arm/v6",
+		"arm32v7": "linux/arm/v7",
+		"arm64v8": "linux/arm64/v8",
+		"i386": "linux/386",
+		"mips64le": "linux/mips64le",
+		"ppc64le": "linux/ppc64le",
+		"riscv64": "linux/riscv64",
+		"s390x": "linux/s390x",
+		"windows-amd64": "windows/amd64",
+	}[.] // error("unknown architecture: \(.)")
+;
+
+# input: a platform of an image index, as { os, architecture, variant? }
+# output: its bashbrew architecture (null for anything we do not know, like the "unknown/unknown" of an attestation)
+def platform_arch:
+	"\(.os)/\(.architecture)" + (if .variant then "/\(.variant)" else "" end)
+	| {
+		"linux/amd64": "amd64",
+		"linux/arm/v5": "arm32v5",
+		"linux/arm/v6": "arm32v6",
+		"linux/arm/v7": "arm32v7",
+		"linux/arm": "arm32v7",
+		"linux/arm64": "arm64v8",
+		"linux/arm64/v8": "arm64v8",
+		"linux/386": "i386",
+		"linux/mips64le": "mips64le",
+		"linux/ppc64le": "ppc64le",
+		"linux/riscv64": "riscv64",
+		"linux/s390x": "s390x",
+		"windows/amd64": "windows-amd64",
+	}[.]
+;
+
+# input: array of objects
+# output: the value of $field which the most of them have (the first one to be seen, for a tie), or null if there are none or any of them has none
+def common($field):
+	map(.[$field]) as $values
+	| if any($values[]; . == null) then
+		null
+	else
+		reduce $values[] as $v (
+			[];
+			if any(.[]; .value == $v) then
+				map(if .value == $v then .count += 1 else . end)
+			else . + [ { value: $v, count: 1 } ] end
+		)
+		| sort_by(-.count)
+		| .[0].value // null
+	end
+;
+
 # input: library entries
-# output: bashbrew library text (a header, then one block per entry)
-def library_text($maintainers; $gitRepo):
-	([ "Maintainers: \($maintainers)", "GitRepo: \($gitRepo)" ] | join("\n")) as $header
-	| [
-		$header,
+# output: bashbrew library text: a global paragraph (with the maintainers, the repository, and the ref it is fetched with), then one paragraph for every entry
+# what the entries have in common goes in the global paragraph (the value most of them have, for each field), and an entry only says it again when it is different
+# ($gitFetch is the ref which has the commit, like "refs/heads/main": it has to be there unless that is bashbrew's "refs/heads/master", since the commit is looked for in it and nowhere else)
+def library_text($maintainers; $gitRepo; $gitFetch):
+	(if $gitFetch == null or ($gitFetch | test("^refs/(?:heads|tags)/[^*?:]+$")) then . else error("GitFetch has to be a ref like refs/heads/main, not \($gitFetch)") end)
+	| . as $entries
+	| [ "GitCommit", "Directory", "File", "Architectures", "Builder" ] as $fields
+	# (what bashbrew assumes when a field is not there at all)
+	| { Directory: ".", File: "Dockerfile" } as $defaults
+	| ($fields | map(. as $field | { key: $field, value: ($entries | common($field)) }) | from_entries) as $global
+	| def line($field; $value):
+		if $value | type == "array" then
+			"\($field): \($value | join(", "))"
+		else "\($field): \($value)" end
+	;
+	[
 		(
-			.[]
+			[
+				"Maintainers: \($maintainers)",
+				"GitRepo: \($gitRepo)",
+				(if $gitFetch != null and $gitFetch != "refs/heads/master" then "GitFetch: \($gitFetch)" else empty end),
+				(
+					$fields[]
+					| . as $field
+					| $global[$field] as $value
+					| select($value != null and $value != $defaults[$field])
+					| line($field; $value)
+				)
+			]
+			| join("\n")
+		),
+		(
+			$entries[]
+			| . as $entry
 			| [
 				"Tags: \(.Tags | join(", "))",
-				"Architectures: \(.Architectures | join(", "))",
-				"GitCommit: \(.GitCommit)",
-				if .Directory != "." then "Directory: \(.Directory)" else empty end,
-				if .File != "Dockerfile" then "File: \(.File)" else empty end,
-				if .Builder then "Builder: \(.Builder)" else empty end
+				(
+					$fields[]
+					| . as $field
+					| $entry[$field] as $value
+					| select($value != null and $value != ($global[$field] // $defaults[$field]))
+					| line($field; $value)
+				)
 			]
 			| join("\n")
 		)
 	]
 	| join("\n\n") + "\n"
 ;
+
+# (without a ref, it is the one bashbrew assumes)
+def library_text($maintainers; $gitRepo): library_text($maintainers; $gitRepo; null);

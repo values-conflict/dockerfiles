@@ -1,0 +1,51 @@
+# run with: jq -L .github/ci -L .lib --run-tests .github/ci/discover.jqtest
+
+# an image with no version is "latest" on every architecture its base image has, and its base image is not a local parent
+include "discover"; { namespace: "ns", commit: "c", dirs: { wb: { versions: { tool: { version: "3" } }, files: { Dockerfile: { sourceId: "s1", froms: ["debian:trixie-slim"] } } } }, baseArches: { "debian:trixie-slim": ["amd64", "arm64v8"] } } | sources
+null
+{"s1":{"sourceId":"s1","entries":[{"GitCommit":"c","Directory":"wb","File":"Dockerfile"}],"arches":{"amd64":{"tags":["ns/wb:latest"],"froms":["debian:trixie-slim"],"platformString":"linux/amd64","parents":{"debian:trixie-slim":{"sourceId":null}}},"arm64v8":{"tags":["ns/wb:latest"],"froms":["debian:trixie-slim"],"platformString":"linux/arm64/v8","parents":{"debian:trixie-slim":{"sourceId":null}}}}}}
+
+# a version is tagged at every precision, and the first tag is the most specific one
+include "discover"; { namespace: "ns", commit: "c", dirs: { tool: { versions: { version: "1.2.3", arches: { amd64: {} } }, files: { Dockerfile: { sourceId: "s1", froms: ["debian:trixie-slim"] } } } }, baseArches: { "debian:trixie-slim": ["amd64", "arm64v8"] } } | sources | .s1.arches | map_values(.tags)
+null
+{"amd64":["ns/tool:1.2.3","ns/tool:1.2","ns/tool:1","ns/tool:latest"]}
+
+# an image built on one of ours is a child of it, and has no more architectures than it has
+include "discover"; { namespace: "ns", commit: "c", dirs: { base: { versions: { arches: { amd64: {}, arm64v8: {} } }, files: { Dockerfile: { sourceId: "b", froms: ["debian:trixie-slim"] } } }, child: { versions: { version: "1" }, files: { Dockerfile: { sourceId: "k", froms: ["ns/base:latest"] } } } }, baseArches: { "debian:trixie-slim": ["amd64", "arm64v8", "s390x"] } } | sources | map_values({ arches: (.arches | keys), parents: (.arches | map(.parents) | add) })
+null
+{"b":{"arches":["amd64","arm64v8"],"parents":{"debian:trixie-slim":{"sourceId":null}}},"k":{"arches":["amd64","arm64v8"],"parents":{"ns/base:latest":{"sourceId":"b"}}}}
+
+# ... whichever order they are listed in
+include "discover"; { namespace: "ns", commit: "c", dirs: { child: { versions: { version: "1" }, files: { Dockerfile: { sourceId: "k", froms: ["ns/base:latest"] } } }, base: { versions: { arches: { amd64: {} } }, files: { Dockerfile: { sourceId: "b", froms: ["debian:trixie-slim"] } } } }, baseArches: { "debian:trixie-slim": ["amd64", "arm64v8"] } } | sources | map_values(.arches | keys)
+null
+{"k":["amd64"],"b":["amd64"]}
+
+# every track of a directory is a source of its own, with its own Dockerfile
+include "discover"; { namespace: "ns", commit: "c", dirs: { tool: { versions: { version: "2.0", variants: ["", "old"], old: { version: "1.0" } }, files: { Dockerfile: { sourceId: "a", froms: ["x"] }, "Dockerfile.old": { sourceId: "b", froms: ["y"] } } } }, baseArches: { x: ["amd64"], y: ["amd64", "arm64v8"] } } | sources | map_values({ file: .entries[0].File, arches: (.arches | keys), tags: .arches.amd64.tags })
+null
+{"a":{"file":"Dockerfile","arches":["amd64"],"tags":["ns/tool:2.0","ns/tool:2","ns/tool:latest"]},"b":{"file":"Dockerfile.old","arches":["amd64","arm64v8"],"tags":["ns/tool:1.0","ns/tool:1","ns/tool:old"]}}
+
+# without any architectures to look up, everything is amd64 (which is all that is needed to tell what changed)
+include "discover"; { namespace: "ns", commit: "c", dirs: { tool: { versions: { version: "1", arches: { arm64v8: {} } }, files: { Dockerfile: { sourceId: "s", froms: ["x"] } } } } } | sources | .s.arches | keys
+null
+["amd64"]
+
+# an unknown base image is an error
+include "discover"; { namespace: "ns", commit: "c", dirs: { tool: { versions: { version: "1" }, files: { Dockerfile: { sourceId: "s", froms: ["x"] } } } }, baseArches: {} } | try sources catch .
+null
+"unknown architectures for x"
+
+# images which build on each other are an error, not an endless loop
+include "discover"; { namespace: "ns", commit: "c", dirs: { a: { versions: {}, files: { Dockerfile: { sourceId: "a", froms: ["ns/b:latest"] } } }, b: { versions: {}, files: { Dockerfile: { sourceId: "b", froms: ["ns/a:latest"] } } } }, baseArches: {} } | try sources catch .
+null
+"cannot work out the architectures of a/Dockerfile, b/Dockerfile: do they build on each other?"
+
+# a tag which two tracks end up with is an error, since both would build it
+include "discover"; { namespace: "ns", commit: "c", dirs: { a: { versions: { version: "2.0", variants: ["", "old"], old: { version: "1.0", tags: { add: ["2"] } } }, files: { Dockerfile: { sourceId: "a", froms: [] }, "Dockerfile.old": { sourceId: "b", froms: [] } } } }, baseArches: {} } | try sources catch .
+null
+"tags which more than one image builds: ns/a:2"
+
+# a source only names a builder when its Dockerfile needs one
+include "discover"; { namespace: "ns", commit: "c", dirs: { a: { versions: { version: "1" }, files: { Dockerfile: { sourceId: "a", froms: ["x"], dockerfile: "FROM scratch\nRUN --mount=type=bind,from=x,target=/y foo" } } }, b: { versions: { version: "1" }, files: { Dockerfile: { sourceId: "b", froms: ["x"], dockerfile: "FROM scratch\nRUN foo" } } } }, baseArches: { x: ["amd64"] } } | sources | map_values(.entries[0] | has("Builder"))
+null
+{"a":true,"b":false}

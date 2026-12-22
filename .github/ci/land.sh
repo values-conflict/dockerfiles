@@ -31,7 +31,8 @@ for patch in $patches; do
 		exit 1
 	fi
 
-	sources="$("$dir/discover.sh" HEAD)"
+	# (only identities are compared here, so no registry is asked)
+	sources="$("$dir/discover.sh" --offline HEAD)"
 	current="$(jq <<<"$sources" -L "$dir" --slurpfile tested "$tested" 'include "ci"; . as $now | $tested[0] | all_current($now)')"
 	if [ "$current" != 'true' ]; then
 		git reset --hard "$before"

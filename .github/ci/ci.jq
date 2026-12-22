@@ -84,7 +84,7 @@ def requested($names):
 # output: one GHA "matrix.include" item, in the same shape as bashbrew's "scripts/github-actions/generate.sh"
 def job:
 	.entries[0] as $entry
-	| .arches.amd64 as $arch
+	| (.arches.amd64 // error("\(.entries[0].Directory)/\(.entries[0].File) has no amd64 to test on")) as $arch
 	| $arch.tags[0] as $tag
 	| {
 		name: $tag,

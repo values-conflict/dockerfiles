@@ -22,7 +22,8 @@ fi
 sources="$("$dir/discover.sh" HEAD)"
 baseSources='{}'
 if [ -n "$base" ]; then
-	baseSources="$("$dir/discover.sh" "$base")"
+	# (only what changed matters here, not what is built, so no registry is asked)
+	baseSources="$("$dir/discover.sh" --offline "$base")"
 fi
 
 jq <<<"$sources $baseSources" -L "$dir" --null-input --tab '

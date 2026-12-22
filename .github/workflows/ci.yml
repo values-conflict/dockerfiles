@@ -39,7 +39,11 @@ jobs:
           # 2 reaches both parents of a PR's merge commit (HEAD^1 is the base), but a push's previous tip can be any distance back
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
       - name: Test CI
-        run: jq -L .github/ci --run-tests .github/ci/ci.jqtest
+        run: |
+          jq -L .github/ci --run-tests .github/ci/ci.jqtest
+          jq -L .github/ci -L .lib --run-tests .github/ci/discover.jqtest
+          jq -L .lib --run-tests .lib/version.jqtest
+          jq -L .lib --run-tests .lib/tags.jqtest
       - id: plan
         name: Generate Jobs
         env:

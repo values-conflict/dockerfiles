@@ -56,9 +56,9 @@ null
 [""]
 
 # a whole directory: buildkit's shape (its rc is older than the stable release, so it has no entry)
-include "tags"; { dir: "buildkit", builder: "buildkit", baseArches: { "infosiftr/moby": ["amd64","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["infosiftr/moby"], commit: "aaa" }, "Dockerfile.rc": { froms: ["infosiftr/moby"], commit: "bbb" }, "Dockerfile.0.16": { froms: ["infosiftr/moby"], commit: "ccc" } }, versions: { version: "0.35.2", arches: { amd64: {}, arm64v8: {}, s390x: {} }, variants: ["", "rc", "0.16"], rc: { version: "0.35.0-rc2" }, "0.16": { version: "0.16.0", arches: { amd64: {}, arm64v8: {} } } } } | library_entries
+include "tags"; { dir: "buildkit", commit: "abc", baseArches: { "infosiftr/moby": ["amd64","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["infosiftr/moby"] }, "Dockerfile.rc": { froms: ["infosiftr/moby"] }, "Dockerfile.0.16": { froms: ["infosiftr/moby"] } }, versions: { version: "0.35.2", arches: { amd64: {}, arm64v8: {}, s390x: {} }, variants: ["", "rc", "0.16"], rc: { version: "0.35.0-rc2" }, "0.16": { version: "0.16.0", arches: { amd64: {}, arm64v8: {} } } } } | library_entries
 null
-[{"Tags":["0.35.2","0.35","0","latest"],"Architectures":["amd64","arm64v8","s390x"],"GitCommit":"aaa","Directory":"buildkit","File":"Dockerfile","Builder":"buildkit"},{"Tags":["0.16.0","0.16"],"Architectures":["amd64","arm64v8"],"GitCommit":"ccc","Directory":"buildkit","File":"Dockerfile.0.16","Builder":"buildkit"}]
+[{"Tags":["0.35.2","0.35","0","latest"],"Architectures":["amd64","arm64v8","s390x"],"GitCommit":"abc","Directory":"buildkit","File":"Dockerfile"},{"Tags":["0.16.0","0.16"],"Architectures":["amd64","arm64v8"],"GitCommit":"abc","Directory":"buildkit","File":"Dockerfile.0.16"}]
 
 # every base image counts: a second one with fewer architectures narrows it
 include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8"], b: ["amd64","s390x"] }, files: { "Dockerfile": { froms: ["a","b"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: {}, arm64v8: {}, s390x: {} } } } | library_entries | map(.Architectures)
@@ -75,10 +75,6 @@ include "tags"; { dir: "x", baseArches: {}, files: { "Dockerfile": { froms: ["a"
 null
 "unknown architectures for a"
 
-# the bashbrew text leaves out what is the default
-include "tags"; [ { Tags: ["1.0","latest"], Architectures: ["amd64","arm64v8"], GitCommit: "abc", Directory: "x", File: "Dockerfile" }, { Tags: ["old"], Architectures: ["amd64"], GitCommit: "def", Directory: "x", File: "Dockerfile.old", Builder: "buildkit" } ] | library_text("Someone <a@example.com> (@someone)"; "https://example.com/repo.git")
-null
-"Maintainers: Someone <a@example.com> (@someone)\nGitRepo: https://example.com/repo.git\n\nTags: 1.0, latest\nArchitectures: amd64, arm64v8\nGitCommit: abc\nDirectory: x\n\nTags: old\nArchitectures: amd64\nGitCommit: def\nDirectory: x\nFile: Dockerfile.old\nBuilder: buildkit\n"
 
 # no "arches" anywhere is every architecture the base images have (and { "amd64": {} } is how to say "only that")
 include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0" } } | library_entries | map(.Architectures)
@@ -173,3 +169,128 @@ null
 include "tags"; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: false } } } | try library_entries catch .
 null
 "no architectures in common for Dockerfile"
+
+# architectures map to platforms and back
+include "tags"; ("amd64", "arm64v8", "arm32v7", "i386", "windows-amd64") | bashbrew_platform
+null
+"linux/amd64"
+"linux/arm64/v8"
+"linux/arm/v7"
+"linux/386"
+"windows/amd64"
+
+include "tags"; { os: "linux", architecture: "amd64" }, { os: "linux", architecture: "arm64" }, { os: "linux", architecture: "arm64", variant: "v8" }, { os: "linux", architecture: "arm", variant: "v7" }, { os: "linux", architecture: "386" }, { os: "unknown", architecture: "unknown" } | platform_arch
+null
+"amd64"
+"arm64v8"
+"arm64v8"
+"arm32v7"
+"i386"
+null
+
+include "tags"; try ("sparc" | bashbrew_platform) catch .
+null
+"unknown architecture: sparc"
+
+# the tracks of a directory come without architectures, so those can be worked out later (and tags do not need to know about them)
+include "tags"; { dir: "x", files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.2.3", arches: { amd64: {} } } } | library_tracks | map({ name, tags, froms, archSets, archNot, file })
+null
+[{"name":"","tags":["1.2.3","1.2","1","latest"],"froms":["a"],"archSets":[["amd64"]],"archNot":[],"file":"Dockerfile"}]
+
+# a lone entry has everything in the global paragraph, and only its tags are its own
+include "tags"; [ { Tags: ["1.0","latest"], Architectures: ["amd64","arm64v8"], GitCommit: "abc", Directory: "x", File: "Dockerfile", Builder: "buildkit" } ] | library_text("Someone <a@example.com> (@someone)"; "https://example.com/repo.git")
+null
+"Maintainers: Someone <a@example.com> (@someone)\nGitRepo: https://example.com/repo.git\nGitCommit: abc\nDirectory: x\nArchitectures: amd64, arm64v8\nBuilder: buildkit\n\nTags: 1.0, latest\n"
+
+# the global paragraph has the value most entries have, and the others say theirs
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64","arm64v8"], GitCommit: "abc", Directory: "x", File: "Dockerfile" }, { Tags: ["b"], Architectures: ["amd64"], GitCommit: "abc", Directory: "x", File: "Dockerfile.b" }, { Tags: ["c"], Architectures: ["amd64","arm64v8"], GitCommit: "abc", Directory: "x", File: "Dockerfile" } ] | library_text("M"; "R")
+null
+"Maintainers: M\nGitRepo: R\nGitCommit: abc\nDirectory: x\nArchitectures: amd64, arm64v8\n\nTags: a\n\nTags: b\nFile: Dockerfile.b\nArchitectures: amd64\n\nTags: c\n"
+
+# a tie goes to the first, and a global value which is bashbrew's default is not written at all, but an entry which differs from it says so
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64"], GitCommit: "1", Directory: ".", File: "Dockerfile" }, { Tags: ["b"], Architectures: ["amd64"], GitCommit: "2", Directory: "sub", File: "Dockerfile" } ] | library_text("M"; "R")
+null
+"Maintainers: M\nGitRepo: R\nGitCommit: 1\nArchitectures: amd64\n\nTags: a\n\nTags: b\nGitCommit: 2\nDirectory: sub\n"
+
+# a field only some entries have stays with the entries which have it
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64"], GitCommit: "1", Directory: "x", File: "Dockerfile" }, { Tags: ["b"], Architectures: ["amd64"], GitCommit: "1", Directory: "x", File: "Dockerfile", Builder: "buildkit" } ] | library_text("M"; "R")
+null
+"Maintainers: M\nGitRepo: R\nGitCommit: 1\nDirectory: x\nArchitectures: amd64\n\nTags: a\n\nTags: b\nBuilder: buildkit\n"
+
+# a Dockerfile needs BuildKit for features which only it has
+include "tags"; ("RUN --mount=type=cache,target=/x foo", "RUN --network=none foo", "RUN --security=insecure foo", "COPY --link a b", "ADD --checksum=sha256:abc https://x /y", "COPY --chmod=755 a b", "COPY --parents a/b c", "# check=error=true\nFROM x", "ARG A=$TARGETARCH", "RUN echo ${BUILDPLATFORM}", "run --mount=type=bind,from=x,dst=/y foo", "COPY --from=x --link a b") | needs_buildkit
+null
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+
+# ... and not for the ones the classic builder has, nor a "syntax" directive (it is ignored: every build is told which syntax to use)
+include "tags"; ("FROM debian\nRUN set -eux; \\\n\tfoo --mount bar", "COPY --from=x --chown=1:2 a b", "RUN cat <<<\"$x\"", "# RUN --mount=type=cache foo\nRUN foo", "RUN x=1; echo $((x << 2))", "ENV BUILD=1", "FROM --platform=linux/amd64 debian", "# syntax=docker/dockerfile:1\nFROM x") | needs_buildkit
+null
+false
+false
+false
+false
+false
+false
+false
+false
+
+# heredocs are not supported, but a shell's here-string and arithmetic are fine
+include "tags"; ("RUN <<EOF\nfoo\nEOF", "COPY <<-'EOT' /x\nfoo\nEOT", "run <<\"X\"\nfoo\nX", "RUN cat <<<\"$x\"", "RUN echo $((1 << 2))", "# RUN <<EOF", "FROM x") | has_heredoc
+null
+true
+true
+true
+false
+false
+false
+false
+
+# a Dockerfile with a heredoc is an error
+include "tags"; { dir: "x", commit: "c", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], dockerfile: "FROM a\nRUN <<EOF\nfoo\nEOF" } }, versions: { version: "1", arches: { amd64: {} } } } | try library_entries catch .
+null
+"Dockerfile has a heredoc, which is not supported"
+
+# ... but a platform argument counts wherever it is, even quoted (telling would take a parse of the shell)
+include "tags"; "RUN echo '$TARGETARCH'" | needs_buildkit
+null
+true
+
+# only the entries whose Dockerfile needs BuildKit say so
+include "tags"; { dir: "x", commit: "c", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], dockerfile: "FROM a\nRUN --mount=type=cache,target=/c foo" }, "Dockerfile.old": { froms: ["a"], dockerfile: "FROM a\nRUN foo" } }, versions: { version: "2", arches: { amd64: {} }, variants: ["", "old"], old: { version: "1" } } } | library_entries | map({ File, builder: has("Builder") })
+null
+[{"File":"Dockerfile","builder":true},{"File":"Dockerfile.old","builder":false}]
+
+# ... which is written once when most of them do, and by the ones which do when not
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64"], GitCommit: "c", Directory: "x", File: "Dockerfile", Builder: "buildkit" }, { Tags: ["b"], Architectures: ["amd64"], GitCommit: "c", Directory: "x", File: "Dockerfile.b" } ] | library_text("M"; "R")
+null
+"Maintainers: M\nGitRepo: R\nGitCommit: c\nDirectory: x\nArchitectures: amd64\n\nTags: a\nBuilder: buildkit\n\nTags: b\nFile: Dockerfile.b\n"
+
+# the ref the commit is fetched from is in the global paragraph, since bashbrew only looks in "refs/heads/master" otherwise
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64"], GitCommit: "c", Directory: "x", File: "Dockerfile" } ] | library_text("M"; "R"; "refs/heads/main"), library_text("M"; "R"; "refs/tags/v1")
+null
+"Maintainers: M\nGitRepo: R\nGitFetch: refs/heads/main\nGitCommit: c\nDirectory: x\nArchitectures: amd64\n\nTags: a\n"
+"Maintainers: M\nGitRepo: R\nGitFetch: refs/tags/v1\nGitCommit: c\nDirectory: x\nArchitectures: amd64\n\nTags: a\n"
+
+# ... and is not written when it is what bashbrew assumes anyway (or when there is none)
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64"], GitCommit: "c", Directory: "x", File: "Dockerfile" } ] | library_text("M"; "R"; "refs/heads/master"), library_text("M"; "R"; null), library_text("M"; "R") | contains("GitFetch")
+null
+false
+false
+false
+
+# a ref which bashbrew would not accept is an error
+include "tags"; [ { Tags: ["a"], Architectures: ["amd64"], GitCommit: "c", Directory: "x", File: "Dockerfile" } ] | try library_text("M"; "R"; "main") catch ., try library_text("M"; "R"; "refs/heads/*") catch .
+null
+"GitFetch has to be a ref like refs/heads/main, not main"
+"GitFetch has to be a ref like refs/heads/main, not refs/heads/*"
