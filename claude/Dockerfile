@@ -25,10 +25,10 @@ FROM base AS claude
 
 # https://claude.ai/install.sh
 # https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest
-# https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.353/manifest.json
-ENV CLAUDE_VERSION 2.1.353
-ENV CLAUDE_SHA256 6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399
-ENV CLAUDE_SIZE 324371120
+# https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.354/manifest.json
+ENV CLAUDE_VERSION 2.1.354
+ENV CLAUDE_SHA256 90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5
+ENV CLAUDE_SIZE 326361776
 
 RUN set -eux; \
 	wget -O /claude "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/$CLAUDE_VERSION/linux-x64/claude" --progress=dot:giga; \
