@@ -80,5 +80,19 @@
 			"0.3.353"
 		],
 		"harnessSchema": 1
+	},
+	"arches": {
+		"amd64": {
+			"dpkgArch": "amd64",
+			"platform": "linux-x64",
+			"size": 326361776,
+			"sha256": "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5"
+		},
+		"arm64v8": {
+			"dpkgArch": "arm64",
+			"platform": "linux-arm64",
+			"size": 350545480,
+			"sha256": "55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef"
+		}
 	}
 }

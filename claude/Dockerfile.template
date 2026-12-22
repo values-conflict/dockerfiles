@@ -21,14 +21,32 @@ FROM base AS claude
 # https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest
 # https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/{{ .version }}/manifest.json
 ENV CLAUDE_VERSION {{ .version }}
-ENV CLAUDE_SHA256 {{ .platforms."linux-x64".checksum }}
-ENV CLAUDE_SIZE {{ .platforms."linux-x64".size | tostring }}
 
 RUN set -eux; \
-	wget -O /claude "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/$CLAUDE_VERSION/linux-x64/claude" --progress=dot:giga; \
-	size="$(stat --format '%s' /claude)"; \
-	[ "$size" = "$CLAUDE_SIZE" ]; \
-	echo "$CLAUDE_SHA256 */claude" | sha256sum --strict --check -; \
+	arch="$(dpkg --print-architecture)"; \
+	case "$arch" in \
+{{
+	[
+		.arches
+		| to_entries[]
+		| (
+-}}
+		{{ .value.dpkgArch | @sh }}) \
+			platform={{ .value.platform | @sh }}; \
+			size={{ .value.size | tostring | @sh }}; \
+			sha256={{ .value.sha256 | @sh }}; \
+			;; \
+{{
+		)
+	]
+	| add
+-}}
+		*) echo >&2 "error: unsupported architecture: $arch"; exit 1 ;; \
+	esac; \
+	\
+	wget -O /claude "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/$CLAUDE_VERSION/$platform/claude" --progress=dot:giga; \
+	[ "$(stat --format '%s' /claude)" = "$size" ]; \
+	echo "$sha256 */claude" | sha256sum --strict --check -; \
 	chmod +x /claude
 
 FROM base
