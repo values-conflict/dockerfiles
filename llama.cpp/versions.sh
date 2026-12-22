@@ -11,5 +11,6 @@ tags="$(git_tag_versions "$repo.git")"
 candidates="$(git_tag_candidates "$tags")"
 picked="$(versions_pick llama.cpp <<<"$candidates")"
 
-jq <<<"$picked" --tab '{ version: .tag }' > versions.json.new
+# (our Dockerfile builds for x86-64-v3)
+jq <<<"$picked" --tab '{ version: .tag, arches: { amd64: {} } }' > versions.json.new
 mv -f versions.json.new versions.json

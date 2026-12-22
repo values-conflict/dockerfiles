@@ -15,4 +15,4 @@ jq <<<"$manifest" --raw-output '
 	end
 '
 
-jq <<<"$manifest" --tab '{ version, url, sha512 }' > versions.json
+jq <<<"$manifest" --tab '{ version, url, sha512, arches: { amd64: {} } }' > versions.json

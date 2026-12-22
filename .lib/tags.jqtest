@@ -1,0 +1,175 @@
+# run with: jq -L .lib --run-tests .lib/tags.jqtest
+# (the "versions.json" below is the shape of buildkit's: a top level, plus "rc", "0.16", and "0.13" tracks)
+
+# a release is tagged by itself and every less specific version
+include "tags"; ("1.2.3", "v2.1.353", "10") | version_aliases
+null
+["1.2.3","1.2","1"]
+["2.1.353","2.1","2"]
+["10"]
+
+# a pre-release is only tagged by itself, and awkward characters are made safe
+include "tags"; ("0.35.0-rc2", "1.2.3~beta1", "1.2.3+build5", "1.2.3-p1") | version_aliases
+null
+["0.35.0-rc2"]
+["1.2.3-beta1"]
+["1.2.3_build5","1.2.3","1.2","1"]
+["1.2.3-p1","1.2.3","1.2","1"]
+
+# tags go to the highest version that wants them, and ties go to the earlier track
+include "tags"; [ { name: "", version: "0.35.2", tags: ["0.35.2","0.35","0","latest"] }, { name: "0.16", version: "0.16.0", tags: ["0.16.0","0.16","0"] } ] | claim_tags | map({ name, tags })
+null
+[{"name":"","tags":["0.35.2","0.35","0","latest"]},{"name":"0.16","tags":["0.16.0","0.16"]}]
+
+# the order of the tracks does not matter for who wins
+include "tags"; [ { name: "0.16", version: "0.16.0", tags: ["0.16.0","0.16","0"] }, { name: "", version: "0.35.2", tags: ["0.35.2","0.35","0","latest"] } ] | claim_tags | map({ name, tags })
+null
+[{"name":"0.16","tags":["0.16.0","0.16"]},{"name":"","tags":["0.35.2","0.35","0","latest"]}]
+
+# a pre-release the best release has passed is dropped, a newer one is kept
+include "tags"; [ { name: "", version: "0.35.2", tags: ["0.35.2"] }, { name: "rc", version: "0.35.0-rc2", tags: ["0.35.0-rc2","rc"] } ] | claim_tags | map(.name)
+null
+[""]
+
+include "tags"; [ { name: "", version: "0.35.2", tags: ["0.35.2"] }, { name: "rc", version: "0.36.0-rc1", tags: ["0.36.0-rc1","rc"] } ] | claim_tags | map(.name)
+null
+["","rc"]
+
+# intersection keeps the order of the first set
+include "tags"; [ ["b","a","c"], ["c","b"], ["b","c","d"] ] | intersection
+null
+["b","c"]
+
+# architectures are found anywhere
+include "tags"; { version: "1", arches: { amd64: {}, arm64v8: {} }, tool: { arches: { amd64: {}, i386: {} } } } | arch_sets
+null
+[["amd64","arm64v8"],["amd64","i386"]]
+
+# tracks do not see each other's architectures, but all of them share the top level's
+include "tags"; { version: "2", arches: { amd64: {}, arm64v8: {} }, variants: ["", "old"], old: { version: "1", arches: { amd64: {}, s390x: {} } } } | tracks | map({ name, version, archSets })
+null
+[{"name":"","version":"2","archSets":[["amd64","arm64v8"]]},{"name":"old","version":"1","archSets":[["amd64","arm64v8"],["amd64","s390x"]]}]
+
+# a directory with no variants is one track
+include "tags"; { version: "1.2.3" } | tracks | map(.name)
+null
+[""]
+
+# a whole directory: buildkit's shape (its rc is older than the stable release, so it has no entry)
+include "tags"; { dir: "buildkit", builder: "buildkit", baseArches: { "infosiftr/moby": ["amd64","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["infosiftr/moby"], commit: "aaa" }, "Dockerfile.rc": { froms: ["infosiftr/moby"], commit: "bbb" }, "Dockerfile.0.16": { froms: ["infosiftr/moby"], commit: "ccc" } }, versions: { version: "0.35.2", arches: { amd64: {}, arm64v8: {}, s390x: {} }, variants: ["", "rc", "0.16"], rc: { version: "0.35.0-rc2" }, "0.16": { version: "0.16.0", arches: { amd64: {}, arm64v8: {} } } } } | library_entries
+null
+[{"Tags":["0.35.2","0.35","0","latest"],"Architectures":["amd64","arm64v8","s390x"],"GitCommit":"aaa","Directory":"buildkit","File":"Dockerfile","Builder":"buildkit"},{"Tags":["0.16.0","0.16"],"Architectures":["amd64","arm64v8"],"GitCommit":"ccc","Directory":"buildkit","File":"Dockerfile.0.16","Builder":"buildkit"}]
+
+# every base image counts: a second one with fewer architectures narrows it
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8"], b: ["amd64","s390x"] }, files: { "Dockerfile": { froms: ["a","b"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: {}, arm64v8: {}, s390x: {} } } } | library_entries | map(.Architectures)
+null
+[["amd64"]]
+
+# nothing in common is an error, not an empty list
+include "tags"; { dir: "x", baseArches: { a: ["arm64v8"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: {} } } } | try library_entries catch .
+null
+"no architectures in common for Dockerfile"
+
+# an unknown base image is an error too
+include "tags"; { dir: "x", baseArches: {}, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: {} } } } | try library_entries catch .
+null
+"unknown architectures for a"
+
+# the bashbrew text leaves out what is the default
+include "tags"; [ { Tags: ["1.0","latest"], Architectures: ["amd64","arm64v8"], GitCommit: "abc", Directory: "x", File: "Dockerfile" }, { Tags: ["old"], Architectures: ["amd64"], GitCommit: "def", Directory: "x", File: "Dockerfile.old", Builder: "buildkit" } ] | library_text("Someone <a@example.com> (@someone)"; "https://example.com/repo.git")
+null
+"Maintainers: Someone <a@example.com> (@someone)\nGitRepo: https://example.com/repo.git\n\nTags: 1.0, latest\nArchitectures: amd64, arm64v8\nGitCommit: abc\nDirectory: x\n\nTags: old\nArchitectures: amd64\nGitCommit: def\nDirectory: x\nFile: Dockerfile.old\nBuilder: buildkit\n"
+
+# no "arches" anywhere is every architecture the base images have (and { "amd64": {} } is how to say "only that")
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0" } } | library_entries | map(.Architectures)
+null
+[["amd64","arm64v8"]]
+
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: {} } } } | library_entries | map(.Architectures)
+null
+[["amd64"]]
+
+# an image with nothing to version (a base environment) is only "latest", and its architectures are still the intersection of every "arches" in it
+include "tags"; { dir: "workbench", baseArches: { a: ["amd64","arm64v8"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { tool: { version: "3.2.0", arches: { amd64: {}, arm64v8: {} } } } } | library_entries | map({ Tags, Architectures })
+null
+[{"Tags":["latest"],"Architectures":["amd64","arm64v8"]}]
+
+# variants: a track with no architectures of its own gets the top level's, so an amd64-only image stays amd64-only in every track
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.old": { froms: ["a"], commit: "d" } }, versions: { version: "2.0", arches: { amd64: {} }, variants: ["", "old"], old: { version: "1.0" } } } | library_entries | map({ Tags, Architectures })
+null
+[{"Tags":["2.0","2","latest"],"Architectures":["amd64"]},{"Tags":["1.0","1","old"],"Architectures":["amd64"]}]
+
+# variants: a track's own architectures narrow the top level's further, and each track uses its own Dockerfile's base images
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8","s390x"], b: ["amd64","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.old": { froms: ["b"], commit: "d" } }, versions: { version: "2.0", arches: { amd64: {}, arm64v8: {}, s390x: {} }, variants: ["", "old"], old: { version: "1.0", arches: { amd64: {}, arm64v8: {} } } } } | library_entries | map({ Tags, Architectures })
+null
+[{"Tags":["2.0","2","latest"],"Architectures":["amd64","arm64v8","s390x"]},{"Tags":["1.0","1","old"],"Architectures":["amd64"]}]
+
+# variants: nested "arches" (shared tooling) count for every track, on top of the track's own
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.old": { froms: ["a"], commit: "d" } }, versions: { version: "2.0", runc: { arches: { amd64: {}, arm64v8: {} } }, variants: ["", "old"], old: { version: "1.0", arches: { arm64v8: {}, s390x: {} } } } } | library_entries | map({ Tags, Architectures })
+null
+[{"Tags":["2.0","2","latest"],"Architectures":["amd64","arm64v8"]},{"Tags":["1.0","1","old"],"Architectures":["arm64v8"]}]
+
+# variants: a track which has nothing in common with the top level is an error
+include "tags"; { dir: "x", baseArches: { a: ["amd64","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.old": { froms: ["a"], commit: "d" } }, versions: { version: "2.0", arches: { amd64: {} }, variants: ["", "old"], old: { version: "1.0", arches: { s390x: {} } } } } | try library_entries catch .
+null
+"no architectures in common for Dockerfile.old"
+
+# variants: a track which is dropped (an old release candidate) cannot cause an error
+include "tags"; { dir: "x", baseArches: { a: ["amd64","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.rc": { froms: ["a"], commit: "d" } }, versions: { version: "2.0", arches: { amd64: {} }, variants: ["", "rc"], rc: { version: "1.9.0-rc1", arches: { s390x: {} } } } } | library_entries | map(.Tags)
+null
+[["2.0","2","latest"]]
+
+# tag overrides in "versions.json": the whole mock-up (a stable release, a newer rc, an older line, a dev snapshot, and an alpine flavor)
+include "tags"; def f: { froms: ["a"], commit: "c" }; { dir: "x", baseArches: { a: ["amd64","arm64v8"] }, files: { "Dockerfile": f, "Dockerfile.rc": f, "Dockerfile.0.16": f, "Dockerfile.dev": f, "Dockerfile.alpine": f }, versions: { version: "0.35.2", arches: { amd64: {}, arm64v8: {} }, variants: ["", "rc", "0.16", "dev", "alpine"], rc: { version: "0.36.0-rc1" }, "0.16": { version: "0.16.0" }, dev: { commit: "44bd8481" }, alpine: { version: "0.35.2", tags: { suffix: "alpine" } } } } | library_entries | map({ File, Tags })
+null
+[{"File":"Dockerfile","Tags":["0.35.2","0.35","0","latest"]},{"File":"Dockerfile.rc","Tags":["0.36.0-rc1","rc"]},{"File":"Dockerfile.0.16","Tags":["0.16.0","0.16"]},{"File":"Dockerfile.dev","Tags":["dev"]},{"File":"Dockerfile.alpine","Tags":["0.35.2-alpine","0.35-alpine","0-alpine","alpine"]}]
+
+# "add" comes on top of the derived tags and "remove" takes derived ones away
+include "tags"; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.2.3", tags: { add: ["stable"], remove: ["1"] } } } | library_entries | map(.Tags)
+null
+[["1.2.3","1.2","latest","stable"]]
+
+# "only" is every tag there is
+include "tags"; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.2.3", tags: { only: ["stable"] } } } | library_entries | map(.Tags)
+null
+[["stable"]]
+
+# tags a track insists on are never taken by a higher version
+include "tags"; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.old": { froms: ["a"], commit: "d" } }, versions: { version: "2.0", variants: ["", "old"], old: { version: "1.0", tags: { add: ["2"] } } } } | library_entries | map(.Tags)
+null
+[["2.0","2","latest"],["1.0","1","old","2"]]
+
+# a version which is not a dotted release has no less specific tags
+include "tags"; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "2024.01.05", tags: { aliases: false } } } | library_entries | map(.Tags)
+null
+[["2024.01.05","latest"]]
+
+# a flavor is its own group: an older alpine release does not make a newer alpine rc uninteresting, even though the Debian release passed it
+include "tags"; def f: { froms: ["a"], commit: "c" }; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": f, "Dockerfile.alpine": f, "Dockerfile.rc-alpine": f }, versions: { version: "2.0", variants: ["", "alpine", "rc-alpine"], alpine: { version: "1.0", tags: { suffix: "alpine" } }, "rc-alpine": { version: "1.5.0-rc1", tags: { suffix: "alpine" } } } } | library_entries | map(.Tags)
+null
+[["2.0","2","latest"],["1.0-alpine","1-alpine","alpine"],["1.5.0-rc1-alpine","rc-alpine"]]
+
+# ... but once the alpine release passes its own rc, the rc goes
+include "tags"; def f: { froms: ["a"], commit: "c" }; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": f, "Dockerfile.alpine": f, "Dockerfile.rc-alpine": f }, versions: { version: "1.0", variants: ["", "alpine", "rc-alpine"], alpine: { version: "2.0", tags: { suffix: "alpine" } }, "rc-alpine": { version: "1.5.0-rc1", tags: { suffix: "alpine" } } } } | library_entries | map(.Tags)
+null
+[["1.0","1","latest"],["2.0-alpine","2-alpine","alpine"]]
+
+# an architecture which is false is excluded: everything the base images have, except that
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm32v7","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { arm32v7: false, s390x: false } } } | library_entries | map(.Architectures)
+null
+[["amd64","arm64v8"]]
+
+# ... and it can be mixed with a list of the ones which are wanted, and wins over it
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: {}, arm64v8: {}, s390x: {} }, tool: { arches: { arm64v8: false } } } } | library_entries | map(.Architectures)
+null
+[["amd64","s390x"]]
+
+# exclusions are scoped like everything else about architectures: the top level's is shared, a track's own is only its own
+include "tags"; { dir: "x", baseArches: { a: ["amd64","arm64v8","s390x"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" }, "Dockerfile.old": { froms: ["a"], commit: "d" }, "Dockerfile.new": { froms: ["a"], commit: "e" } }, versions: { version: "2.0", arches: { s390x: false }, variants: ["", "old", "new"], old: { version: "1.0", arches: { arm64v8: false } }, new: { version: "3.0" } } } | library_entries | map({ File, Architectures })
+null
+[{"File":"Dockerfile","Architectures":["amd64","arm64v8"]},{"File":"Dockerfile.old","Architectures":["amd64"]},{"File":"Dockerfile.new","Architectures":["amd64","arm64v8"]}]
+
+# excluding everything is an error like any other empty result
+include "tags"; { dir: "x", baseArches: { a: ["amd64"] }, files: { "Dockerfile": { froms: ["a"], commit: "c" } }, versions: { version: "1.0", arches: { amd64: false } } } | try library_entries catch .
+null
+"no architectures in common for Dockerfile"
