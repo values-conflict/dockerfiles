@@ -25,21 +25,21 @@ FROM base AS claude
 
 # https://claude.ai/install.sh
 # https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest
-# https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.357/manifest.json
-ENV CLAUDE_VERSION 2.1.357
+# https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.358/manifest.json
+ENV CLAUDE_VERSION 2.1.358
 
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
 	case "$arch" in \
 		'amd64') \
 			platform='linux-x64'; \
-			size='326443696'; \
-			sha256='13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62'; \
+			size='326460080'; \
+			sha256='b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5'; \
 			;; \
 		'arm64') \
 			platform='linux-arm64'; \
 			size='350676552'; \
-			sha256='24c6673a7169401174a57bda888e38ed27fa0d8823b6214db9c90d907b285754'; \
+			sha256='8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401'; \
 			;; \
 		*) echo >&2 "error: unsupported architecture: $arch"; exit 1 ;; \
 	esac; \
