@@ -33,8 +33,9 @@ jobs:
   plan:
     name: Generate Jobs
     runs-on: ubuntu-latest
+    timeout-minutes: 5 # listing jobs
     steps:
-      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/checkout/composite@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
         with:
           # 2 reaches both parents of a PR's merge commit (HEAD^1 is the base), but a push's previous tip can be any distance back
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
@@ -44,6 +45,8 @@ jobs:
           jq -L .github/ci -L .lib --run-tests .github/ci/discover.jqtest
           jq -L .lib --run-tests .lib/version.jqtest
           jq -L .lib --run-tests .lib/tags.jqtest
+          .lib/fetch_test.sh
+          .lib/err_test.sh
       - id: plan
         name: Generate Jobs
         env:
@@ -79,9 +82,10 @@ jobs:
     strategy: ${{ fromJson(needs.plan.outputs.strategy) }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45 # the slowest image ever seen took 12 minutes (llama.cpp), and this is one per architecture
     steps:
-      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
-      - uses: tianon/actions/moby@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/checkout/composite@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
+      - uses: tianon/actions/moby@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
       - name: Prepare Environment
         run: ${{ matrix.runs.prepare }}
       - name: Pull Dependencies
@@ -101,6 +105,7 @@ jobs:
     needs: [ plan, build ]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5 # looking at results
     steps:
       - name: Check Results
         env:

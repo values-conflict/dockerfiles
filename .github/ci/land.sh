@@ -8,6 +8,8 @@ set -Eeuo pipefail
 dir="$(readlink -ve "$BASH_SOURCE")"
 dir="$(dirname "$dir")"
 
+source "$dir/../../.lib/err.sh"
+
 updates="$1"; shift
 [ -d "$updates" ] || exit 0 # no artifacts at all
 

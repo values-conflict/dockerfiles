@@ -10,6 +10,8 @@ dir="$(readlink -ve "$BASH_SOURCE")"
 dir="$(dirname "$dir")"
 libs="$dir/../../.lib"
 
+source "$libs/fetch.sh"
+
 accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
 
 # usage: registry_credentials registry
@@ -80,19 +82,34 @@ curl_config() {
 	printf 'user = "%s"\n' "$login"
 }
 
-# usage: fetch registry repo token login path
+# usage: registry_fetch registry repo token login path
 # (the token is a bearer token, the login is "user:secret" for basic authentication, and both can be empty)
-fetch() {
+registry_fetch() {
 	local registry="$1" repo="$2" token="$3" login="$4" path="$5"
-	local -a auth=()
-	if [ -n "$token" ]; then
-		auth=( --header "Authorization: Bearer $token" )
-	fi
+	# (a config on stdin, for the same reason: both of them are secrets)
 	local config=
 	if [ -n "$login" ]; then
 		config="$(curl_config "$login")"
 	fi
-	curl --fail --silent --show-error --location --max-time 60 "${auth[@]}" --config - --header "Accept: $accept" "https://$registry/v2/$repo/$path" <<<"$config"
+	if [ -n "$token" ]; then
+		config+="${config:+$'\n'}header = \"Authorization: Bearer $token\""
+	fi
+	fetch "https://$registry/v2/$repo/$path" --header "Accept: $accept" --config - <<<"$config"
+}
+
+# usage: fetch_headers URL
+# prints the headers of the answer to a HEAD request, whatever its status (an unauthorized one has the challenge in it, which is what this is for)
+fetch_headers() {
+	local tmp rc=0
+	tmp="$(mktemp)"
+	_fetch "$1" "$tmp" --head || rc="$?"
+	if [ "$rc" -eq 0 ]; then
+		cat "$tmp" || rc="$?"
+	else
+		echo >&2 "error: fetching the headers of $1 failed (curl exit code $rc)"
+	fi
+	rm -f "$tmp"
+	return "$rc"
 }
 
 image_arches() {
@@ -118,7 +135,7 @@ image_arches() {
 
 	# what the registry wants (if anything) is said in answer to the very request we are about to make
 	local headers challenge token= login=
-	headers="$(curl --silent --show-error --head --max-time 60 "https://$registry/v2/$repo/manifests/$reference")" || return "$?"
+	headers="$(fetch_headers "https://$registry/v2/$repo/manifests/$reference")" || return "$?"
 	challenge="$(grep -i '^www-authenticate:' <<<"$headers" || :)"
 	if [ -n "$challenge" ]; then
 		login="$(registry_credentials "$registry")" || return "$?"
@@ -132,14 +149,14 @@ image_arches() {
 		if [ -n "$login" ]; then
 			config="$(curl_config "$login")"
 		fi
-		tokenJson="$(curl --fail --silent --show-error --max-time 60 --get --config - --data-urlencode "service=$service" --data-urlencode "scope=repository:$repo:pull" "$realm" <<<"$config")" || return "$?"
+		tokenJson="$(fetch "$realm" --get --config - --data-urlencode "service=$service" --data-urlencode "scope=repository:$repo:pull" <<<"$config")" || return "$?"
 		token="$(jq <<<"$tokenJson" --raw-output '.token // .access_token // empty')" || return "$?"
 		# (the token is what the registry wants from here on)
 		login=
 	fi
 
 	local manifest
-	manifest="$(fetch "$registry" "$repo" "$token" "$login" "manifests/$reference")" || return "$?"
+	manifest="$(registry_fetch "$registry" "$repo" "$token" "$login" "manifests/$reference")" || return "$?"
 
 	# an index lists its platforms, and a lone manifest has only the one its config says
 	if [ "$(jq <<<"$manifest" 'has("manifests")')" = 'true' ]; then
@@ -147,7 +164,7 @@ image_arches() {
 	else
 		local config digest
 		digest="$(jq <<<"$manifest" --raw-output '.config.digest')" || return "$?"
-		config="$(fetch "$registry" "$repo" "$token" "$login" "blobs/$digest")" || return "$?"
+		config="$(registry_fetch "$registry" "$repo" "$token" "$login" "blobs/$digest")" || return "$?"
 		jq <<<"$config" -L "$libs" --compact-output 'include "tags"; [ platform_arch // empty ]'
 	fi
 }

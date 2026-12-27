@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-wget -qO versions.json.new 'https://pi.dev/api/latest-version'
+source "$(dirname "$(readlink -ve "$BASH_SOURCE")")/../.lib/fetch.sh"
+
+fetch_file 'https://pi.dev/api/latest-version' versions.json.new
 
 jq --raw-output '
 	if .ok and .version and .packageName then

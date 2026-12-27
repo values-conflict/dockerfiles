@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+source "$(dirname "$(readlink -ve "$BASH_SOURCE")")/.lib/fetch.sh"
+
 jqt="$(dirname "$BASH_SOURCE")"
 jqt="$jqt/.jq-template.awk"
 if [ -n "${BASHBREW_SCRIPTS:-}" ]; then
 	jqt="$BASHBREW_SCRIPTS/jq-template.awk"
 elif [ "$BASH_SOURCE" -nt "$jqt" ]; then
 	# https://github.com/docker-library/bashbrew/blob/master/scripts/jq-template.awk
-	jqtNew="$jqt.new.$$" # using a (unique) ".new" file so this is safe to run concurrently
-	wget -qO "$jqtNew" 'https://github.com/docker-library/bashbrew/raw/1da7341a79651d28fbcc3d14b9176593c4231942/scripts/jq-template.awk'
-	mv -f "$jqtNew" "$jqt"
+	# (pinned to a commit, so what is there never changes, and straight from where the redirect of the "raw" URL of github.com goes, which is one place less to fail at)
+	fetch_file 'https://raw.githubusercontent.com/docker-library/bashbrew/1da7341a79651d28fbcc3d14b9176593c4231942/scripts/jq-template.awk' "$jqt"
 fi
 jqt="$(readlink -ve "$jqt")"
 

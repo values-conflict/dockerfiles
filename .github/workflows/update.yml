@@ -48,8 +48,9 @@ jobs:
   plan:
     name: Generate Jobs
     runs-on: ubuntu-latest
+    timeout-minutes: 5 # listing directories
     steps:
-      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/checkout/composite@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
       - id: plan
         name: Generate Jobs
         env:
@@ -73,10 +74,11 @@ jobs:
     strategy: ${{ fromJson(needs.plan.outputs.strategy) }}
     name: ${{ matrix.dir }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30 # the slowest image ever seen took 12 minutes (llama.cpp)
     env:
       dir: ${{ matrix.dir }}
     steps:
-      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/checkout/composite@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
       - name: Update
         id: update
         env:
@@ -104,7 +106,7 @@ jobs:
           git commit -m "$message"
           git show
           echo 'changed=true' >> "$GITHUB_OUTPUT"
-      - uses: tianon/actions/moby@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/moby@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
         if: steps.update.outputs.changed
       - name: Build and Test
         if: steps.update.outputs.changed
@@ -128,6 +130,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     name: Push
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # applying a few patches and pushing
     permissions:
       contents: write
     steps:
@@ -135,7 +138,7 @@ jobs:
         with:
           pattern: update-*
           path: ${{ runner.temp }}/updates
-      - uses: tianon/actions/checkout/composite@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/checkout/composite@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
         with:
           fetch-depth: 0
           persist-credentials: true
@@ -158,5 +161,5 @@ jobs:
             fi
           done
           exit 1
-      - uses: tianon/actions/checkout/cleanup@b8d0159f353dea012542a9ddf45ff4c57f80c09e # HEAD
+      - uses: tianon/actions/checkout/cleanup@124e79eb94aa74f9e8ab1c10393948824b5b8b4e # HEAD
         if: always()

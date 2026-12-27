@@ -8,6 +8,8 @@ set -Eeuo pipefail
 dir="$(readlink -ve "$BASH_SOURCE")"
 dir="$(dirname "$dir")"
 
+source "$dir/../../.lib/err.sh"
+
 base="${1:-}"
 if [ -n "$base" ]; then
 	base="$(git rev-parse --verify "$base^{commit}")"

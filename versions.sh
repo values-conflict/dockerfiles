@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+source "$(dirname "$(readlink -ve "$BASH_SOURCE")")/.lib/err.sh"
+
 if [ "$#" -eq 0 ]; then
 	dirs="$(find -type f -name versions.json -exec bash -Eeuo pipefail -c 'for d; do dir="$(dirname "${d#./}")"; printf " %q" "$dir"; done' -- '{}' +)"
 	eval "set -- $dirs"

@@ -10,7 +10,7 @@ git_tag_versions() {
 	local repo="$1"; shift
 	# (not a pipe, so that a failing "git ls-remote" never feeds an empty list to "jq")
 	local lines
-	lines="$(git ls-remote --tags "$repo")" || return "$?"
+	lines="$(retry git ls-remote --tags "$repo")" || return "$?"
 	jq <<<"$lines" -L "$_libDir" --raw-input --slurp --compact-output 'include "version"; git_tag_versions'
 }
 

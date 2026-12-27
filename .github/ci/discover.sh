@@ -16,6 +16,8 @@ fi
 dir="$(readlink -ve "$BASH_SOURCE")"
 dir="$(dirname "$dir")"
 
+source "$dir/../../.lib/err.sh"
+
 commit="${1:-HEAD}"
 : "${BASHBREW_NAMESPACE:?}"
 

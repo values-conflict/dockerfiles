@@ -4,6 +4,7 @@ set -Eeuo pipefail
 # without this, "set -e" is switched off inside "$(...)", so "x="$(failing | thing)"" inside a function called that way would carry on
 shopt -s inherit_errexit
 
+source "$(dirname "$(readlink -ve "$BASH_SOURCE")")/fetch.sh"
 source "$(dirname "$(readlink -ve "$BASH_SOURCE")")/github.sh"
 
 # usage:
@@ -60,15 +61,15 @@ versions_pick() {
 
 
 # the helpers below are for hooks that need something from a GitHub release: they read "$repo" (a "https://github.com/foo/bar" URL) and "$tag" (the candidate being tried)
-# a missing asset is a 404, which wget reports as 8, and makes the hook reject the candidate when written as "release_text ... || return 1"
-# anything else (like the network being down) stops everything instead of quietly falling back to an older version
+# a missing asset is a 404, which "fetch_optional" says with the exit status 44, and makes the hook reject the candidate when written as "release_text ... || return 1"
+# anything else (like the network being down, after its retries) stops everything instead of quietly falling back to an older version, and "fetch" has said what it was
 
 _release_status() {
 	local rc="$1" asset="$2"
 	case "$rc" in
 		0) ;;
-		8) echo >&2 "$repo: $tag has no published '$asset'"; return 1 ;;
-		*) echo >&2 "error: fetching '$asset' for $repo $tag failed ($rc)"; exit "$rc" ;;
+		44) echo >&2 "$repo: $tag has no published '$asset'"; return 1 ;;
+		*) exit "$rc" ;;
 	esac
 }
 
@@ -76,7 +77,7 @@ _release_status() {
 # puts the content of a (text) release asset in the variable named by the second argument
 release_text() {
 	local asset="$1" rc=0 body
-	body="$(wget -qO- "$repo/releases/download/$tag/$asset")" || rc="$?"
+	body="$(fetch_optional "$repo/releases/download/$tag/$asset")" || rc="$?"
 	_release_status "$rc" "$asset" || return 1
 	printf -v "$2" '%s' "$body"
 }
