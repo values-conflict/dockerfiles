@@ -25,18 +25,18 @@ FROM base AS opencode
 
 # https://github.com/anomalyco/opencode/releases
 # (ignore "latest.json", "latest.yml", "latest-linux.yml", etc - they're all about the .deb files which are insane)
-ENV OPENCODE_VERSION 2.6.7
+ENV OPENCODE_VERSION 2.7.0
 
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
 	case "$arch" in \
 		'amd64') \
 			asset='opencode-linux-x64.tar.gz'; \
-			sha256='528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217'; \
+			sha256='da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60'; \
 			;; \
 		'arm64') \
 			asset='opencode-linux-arm64.tar.gz'; \
-			sha256='0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184'; \
+			sha256='15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a'; \
 			;; \
 		*) echo >&2 "error: unsupported architecture: $arch"; exit 1 ;; \
 	esac; \
