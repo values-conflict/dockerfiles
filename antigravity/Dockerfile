@@ -26,9 +26,9 @@ FROM base AS antigravity
 # https://antigravity.google/cli/install.sh
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json
-ENV ANTIGRAVITY_VERSION 1.6.5
-ENV ANTIGRAVITY_URL https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.5-6320729260687360/linux-x64/cli_linux_x64.tar.gz
-ENV ANTIGRAVITY_SHA512 3b9749fb83e1b10b22aa168449467d417b216a1dac595d574453f86c7f8022c46004381f9d5bf8898b44dd5bbc6cbacc9abc3c4b338dbcafb02f4962f36bb1f8
+ENV ANTIGRAVITY_VERSION 1.6.6
+ENV ANTIGRAVITY_URL https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.6-5246849309868032/linux-x64/cli_linux_x64.tar.gz
+ENV ANTIGRAVITY_SHA512 c094bc26f28e5fe1808ad9dc68362cb1e3d3baa02ddbc7431da85aee76a240887556cb34f412810cc953851b32e5cb9667013795d574b1bcfbb637c89f49c96a
 
 RUN set -eux; \
 	wget -O /antigravity.tgz "$ANTIGRAVITY_URL" --progress=dot:giga; \
